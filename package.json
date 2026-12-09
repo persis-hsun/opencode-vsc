@@ -1,0 +1,208 @@
+{
+  "name": "opencode-vsc",
+  "version": "0.6.0",
+  "description": "Claude Code-style VS Code / VSCodium UI for a local opencode server (self-hosted models, subagents, worktrees).",
+  "main": "./dist/extension.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "gen:api": "bash scripts/update-schema.sh",
+    "package": "npx @vscode/vsce package --no-dependencies"
+  },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/persis-hsun/opencode-vsc.git" },
+  "homepage": "https://github.com/persis-hsun/opencode-vsc#readme",
+  "bugs": { "url": "https://github.com/persis-hsun/opencode-vsc/issues" },
+  "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^20.19.43",
+    "@types/vscode": "1.100",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@vscode/markdown-it-katex": "^1.1.2",
+    "highlight.js": "^11.12.0",
+    "katex": "^0.19.1",
+    "markdown-it": "^15.0.3",
+    "preact": "^11.3.0",
+    "ws": "^8.23.1"
+  },
+  "displayName": "OpenCode VSC",
+  "publisher": "local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "opencode": {
+    "version": "2.5.0",
+    "range": "~2.5.0",
+    "schema": "schema/opencode-2.5.0.openapi.json"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "contributes": {
+    "views": {
+      "scm": [
+        {
+          "id": "opencodeVsc.agents",
+          "name": "OpenCode Agents & Worktrees"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opencodeVsc.open",
+        "title": "OpenCode: Open Chat in New Tab",
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
+      },
+      {
+        "command": "opencodeVsc.openBeside",
+        "title": "OpenCode: Open Chat Beside"
+      },
+      {
+        "command": "opencodeVsc.spawnWorktreeAgent",
+        "title": "OpenCode: Spawn Agent in Worktree"
+      },
+      {
+        "command": "opencodeVsc.restartServer",
+        "title": "OpenCode: Restart Server"
+      },
+      {
+        "command": "opencodeVsc.showLog",
+        "title": "OpenCode: Show Log"
+      },
+      {
+        "command": "opencodeVsc.agent.open",
+        "title": "Open Agent Session"
+      },
+      {
+        "command": "opencodeVsc.agent.openWorktree",
+        "title": "Open Worktree in New Window",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "opencodeVsc.agent.diff",
+        "title": "Show Worktree Diff",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "opencodeVsc.agent.merge",
+        "title": "Merge Worktree Branch",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "opencodeVsc.agent.discard",
+        "title": "Discard Worktree",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "opencodeVsc.sendPromptDoc",
+        "title": "Send to OpenCode",
+        "icon": "$(send)"
+      }
+    ],
+    "menus": {
+      "view/title": [],
+      "view/item/context": [
+        {
+          "command": "opencodeVsc.agent.openWorktree",
+          "when": "view == opencodeVsc.agents && viewItem == worktreeAgent",
+          "group": "inline"
+        },
+        {
+          "command": "opencodeVsc.agent.diff",
+          "when": "view == opencodeVsc.agents && viewItem == worktreeAgent",
+          "group": "inline"
+        },
+        {
+          "command": "opencodeVsc.agent.merge",
+          "when": "view == opencodeVsc.agents && viewItem == worktreeAgent"
+        },
+        {
+          "command": "opencodeVsc.agent.discard",
+          "when": "view == opencodeVsc.agents && viewItem == worktreeAgent"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "opencodeVsc.sendPromptDoc",
+          "group": "navigation@1",
+          "when": "resourceScheme == untitled && resourceFilename =~ /^opencode-prompt-/"
+        },
+        {
+          "command": "opencodeVsc.open",
+          "group": "navigation@100"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "opencodeVsc.sendPromptDoc",
+          "when": "resourceScheme == untitled && resourceFilename =~ /^opencode-prompt-/"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "OpenCode VSC",
+      "properties": {
+        "opencodeVsc.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the opencode binary. Empty = search PATH and ~/.opencode/bin."
+        },
+        "opencodeVsc.serverUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Attach to an existing opencode server instead of spawning one (requires opencodeVsc.serverPassword)."
+        },
+        "opencodeVsc.serverPassword": {
+          "type": "string",
+          "default": ""
+        },
+        "opencodeVsc.model": {
+          "type": "string",
+          "default": "",
+          "description": "Default model as providerID/modelID, e.g. litellm/my-model. Empty = opencode default."
+        },
+        "opencodeVsc.enforceVersion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refuse to start against an opencode version outside the supported range."
+        },
+        "opencodeVsc.maxConcurrentAgents": {
+          "type": "number",
+          "default": 4
+        },
+        "opencodeVsc.exposeIdeTools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Host an MCP server (via opencode client-mcp) exposing spawn_worktree_agent and IDE tools to the model."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "opencodeVsc.open",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o"
+      },
+      {
+        "command": "opencodeVsc.sendPromptDoc",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && resourceScheme == untitled && resourceFilename =~ /^opencode-prompt-/"
+      }
+    ]
+  }
+}

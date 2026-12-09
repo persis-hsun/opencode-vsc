@@ -1,0 +1,199 @@
+// Shared between extension host and webview. Keep it plain data (JSON-serializable).
+
+export type ToolStatus = "pending" | "running" | "success" | "error";
+
+export type Item =
+  | { kind: "user"; id: string; text: string; time: number }
+  | { kind: "text"; id: string; text: string; streaming: boolean }
+  | { kind: "reasoning"; id: string; text: string; streaming: boolean }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      input: any;
+      inputText?: string;
+      status: ToolStatus;
+      output?: string;
+      error?: string;
+      metadata?: any;
+    }
+  | { kind: "permission"; id: string; action: string; resources: string[]; message?: string; save?: string[]; state: "pending" | "once" | "always" | "reject" }
+  | {
+      kind: "form";
+      id: string;
+      title: string;
+      fields: FormField[];
+      /** "question" for the question tool; other kinds come from plugins/integrations. */
+      formKind?: string;
+      /** Tool call that raised it (its card is hidden while the form is shown). */
+      toolID?: string;
+      state: "pending" | "answered" | "cancelled";
+      answer?: FormAnswer;
+    }
+  | {
+      /** A subagent's report delivered back to this session (`<background-result kind="subagent">`). */
+      kind: "subagentResult";
+      id: string;
+      childID: string;
+      agent?: string;
+      state?: string;
+      description?: string;
+      text: string;
+    }
+  | { kind: "notice"; id: string; level: "info" | "error"; text: string };
+
+/** opencode 2.5 Form.Field (the question tool sends string/multiselect fields with options). */
+export interface FormOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+export interface FormField {
+  key: string;
+  type: "string" | "number" | "integer" | "boolean" | "multiselect" | "external";
+  title?: string;
+  description?: string;
+  required?: boolean;
+  hidden?: boolean;
+  when?: { key: string; op: "eq" | "neq"; value: string | number | boolean }[];
+  options?: FormOption[];
+  /** Allows a free-text answer besides the options ("Other"). */
+  custom?: boolean;
+  placeholder?: string;
+  default?: any;
+  minimum?: number | string;
+  maximum?: number | string;
+  minItems?: number;
+  maxItems?: number;
+  url?: string;
+}
+export type FormValue = string | number | boolean | string[];
+export type FormAnswer = Record<string, FormValue>;
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  agent?: string;
+  parentID?: string;
+  directory: string;
+  updated: number;
+  busy: boolean;
+}
+
+export interface SessionView {
+  id: string;
+  title: string;
+  directory: string;
+  parentID?: string;
+  agent?: string;
+  model?: { providerID: string; id: string; variant?: string };
+  busy: boolean;
+  tokens?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
+  items: Item[];
+  children: SessionSummary[];
+}
+
+/** A node in the subagent tree of the tab's session (the root is the session itself). */
+export interface AgentNode {
+  id: string;
+  title: string;
+  agent?: string;
+  busy: boolean;
+  updated: number;
+  directory: string;
+  /** Set for agents spawned into a git worktree. */
+  branch?: string;
+  worktreeState?: string;
+  children: AgentNode[];
+}
+
+export interface ModelOption {
+  providerID: string;
+  id: string;
+  name: string;
+  variants: string[];
+}
+
+export interface Ownership {
+  /** owner: this tab drives the session. other: another endpoint does (read-only here). */
+  state: "owner" | "other" | "none";
+  ownerLabel?: string;
+  /** Why the state changed, e.g. "Taken over by …". */
+  note?: string;
+}
+export interface AgentOption {
+  id: string;
+  name: string;
+  mode: string;
+  description?: string;
+}
+
+/** A suggestion for a slash command's argument (e.g. a directory for /cd). */
+export interface Completion {
+  /** Full argument text to insert. */
+  value: string;
+  label: string;
+  description?: string;
+  /** Picking it keeps the menu open (e.g. a directory you can descend into). */
+  partial?: boolean;
+}
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+  aliases?: string[];
+  /** Takes free-text arguments after the name. */
+  args?: boolean;
+  run: "ui" | "host" | "server" | "cli";
+  source: "cli" | "server" | "extension";
+}
+
+export type HostToWebview =
+  | {
+      type: "state";
+      connected: boolean;
+      serverVersion?: string;
+      error?: string;
+      sessions: SessionSummary[];
+      active?: SessionView;
+      models: ModelOption[];
+      agents: AgentOption[];
+      defaultModel?: { providerID: string; id: string };
+      commands: SlashCommand[];
+      ownership: Ownership;
+      /** Subagent tree rooted at the tab's session. */
+      agentTree?: AgentNode;
+      /** Subagent transcript being viewed inside this tab (without changing ownership). */
+      viewing?: SessionView;
+      /** Agent chosen before the tab has a session (used when the first message creates it). */
+      pendingAgent?: string;
+      /** This tab's endpoint token; the webview persists it so ownership survives reloads. */
+      panelToken: string;
+    }
+  | { type: "scrollTo"; id: string }
+  | { type: "completions"; name: string; arg: string; items: Completion[] }
+  | { type: "openFind" };
+
+export type WebviewToHost =
+  | { type: "ready" }
+  | { type: "send"; text: string }
+  | { type: "slash"; name: string; args: string }
+  | { type: "takeOver" }
+  | { type: "viewSession"; id?: string }
+  | { type: "deleteSession"; id: string }
+  | { type: "rename"; title: string }
+  | { type: "interruptSession"; id: string }
+  | { type: "complete"; name: string; arg: string }
+  | { type: "interrupt" }
+  | { type: "newSession" }
+  | { type: "selectSession"; id: string }
+  | { type: "formReply"; sessionID: string; formID: string; answer: FormAnswer }
+  | { type: "formCancel"; sessionID: string; formID: string }
+  | { type: "openExternal"; url: string }
+  | { type: "permission"; sessionID: string; requestID: string; decision: "once" | "always" | "reject" }
+  | { type: "setModel"; providerID: string; id: string }
+  | { type: "setAgent"; id: string }
+  | { type: "openFile"; path: string; line?: number }
+  | { type: "openDiff"; path: string }
+  | { type: "spawnWorktreeAgent"; task: string }
+  | { type: "compact" };

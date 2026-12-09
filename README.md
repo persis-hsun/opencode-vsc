@@ -1,0 +1,125 @@
+# OpenCode VSC (prototype)
+
+[MIT License](LICENSE)
+
+A Claude Code–style VS Code / VSCodium extension that uses a local **opencode** server as its agent backend. It works with self-hosted models through LiteLLM or vLLM.
+
+## Install
+
+1. Install **opencode 2.5.x** (`curl -fsSL https://opencode.ai/install | bash`, then check `opencode --version`) and configure at least one model in `~/.config/opencode/opencode.json` (see [Model config](#model-config)).
+2. Download `opencode-vsc-<version>.vsix` from the [latest release](https://github.com/persis-hsun/opencode-vsc/releases/latest).
+3. Install it: `code --install-extension opencode-vsc-<version>.vsix` (or `codium …`), or **Extensions → ⋯ → Install from VSIX…**.
+4. Open a folder and click the OpenCode icon in the editor title bar (or press `Ctrl+Alt+O`).
+
+## Using it
+
+Open a chat tab with the status-bar **OpenCode** button, the editor title-bar icon, `Ctrl+Alt+O`, or **OpenCode: Open Chat in New Tab** from the command palette. Each tab is its own conversation. Worktree agents are listed under **Source Control → OpenCode Agents & Worktrees**.
+
+## How it works
+
+```
+Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  opencode serve (one per window)
+ chat, tool cards,                  ServerManager       Basic auth          │
+ permissions, model/agent           SessionStore        (random password)   ├─ LiteLLM / vLLM
+ pickers, subagent list             WorktreeAgents                          └─ MCP, LSP, tools
+                                    ClientMcpBridge ⇄ WebSocket (client-mcp): IDE tools for the model
+```
+
+| File | Role |
+|---|---|
+| `src/binary.ts` | Finds the opencode binary and enforces the pinned version range |
+| `src/server.ts` | Starts `opencode serve` on a free port with `OPENCODE_SERVER_PASSWORD`, or attaches to an existing server |
+| `src/client.ts` | Typed v2 API client (`/api/*`, `location[directory]` query) and SSE subscription with reconnect |
+| `src/store.ts` | Turns the v2 event stream and `/message` history into per-session transcripts |
+| `src/chatView.ts` | Chat as editor tabs (one session per tab, restored after reload): prompts, steer/queue, interrupt, permissions, model/agent switching, selection attachment |
+| `src/worktrees.ts` | Worktree subagents: create, branch, child session, move, prompt; diff, merge and discard; "Agents & Worktrees" tree |
+| `src/clientMcp.ts` | MCP server hosted in the extension: `spawn_worktree_agent`, `get_diagnostics`, `get_editor_context` |
+| `webview/` | Chat UI |
+| `scripts/smoke.ts` | Headless integration test against a real server |
+
+### Session ownership (one endpoint at a time)
+
+Each chat tab is an endpoint with a token that survives window reloads. The owner is stored in the session's metadata (`opencodeVsc.owner`) in opencode's database, which every opencode process for the user reads. This works across VS Code windows even though each window runs its own server.
+
+- Opening a session that has no owner, or that this tab already owns, claims it. Otherwise the tab is read-only and shows **"Active in user@host · VSCodium · folder — Take over"**.
+- Taking over overwrites the owner. Within about a second the previous owner stops any run it had in progress and shows the banner.
+- Closing a tab or the window releases ownership. If a window crashes, its claim stays until someone clicks Take over.
+- Changing the model or agent, `/undo`, `/compact` and other changing commands check ownership against the database first. Read-only commands (`/find`, `/timeline`, `/copy`, `/diff`…) work without it.
+- The opencode CLI doesn't know about the lock. If something outside the tab changes the session, the tab reloads it and says so, but it can't stop the CLI.
+
+### Subagents and worktrees
+
+opencode 2.5 provides the building blocks:
+- `POST /api/session {parentID}` creates a child session. When the child finishes, its final reply goes back to the parent as a `<background-result kind="subagent">` message, which wakes the parent.
+- `POST /api/worktree` creates a detached worktree under `~/.local/share/opencode/worktree/<project>/<name>`.
+- `POST /api/session/:id/move` moves a session into the worktree directory.
+
+The extension adds a branch (`ocv/<name>`), state tracking, a review UI (diff, merge with `--no-ff`, discard) and the model-callable tool `ide_spawn_worktree_agent`. The tool identifies its caller through `_meta["ai.opencode/sessionID"]`. Users can also run the **OpenCode: Spawn Agent in Worktree** command or type `/worktree <task>` in the chat.
+
+## Version pinning
+
+The extension is built against one specific opencode version, recorded in `package.json`:
+
+```json
+"opencode": { "version": "2.5.0", "range": "~2.5.0", "schema": "schema/opencode-2.5.0.openapi.json" }
+```
+
+- At startup the extension refuses to run against an opencode version outside `range`. You can turn this off with `opencodeVsc.enforceVersion`.
+- To move to a new opencode version: upgrade opencode, run `npm run gen:api`, then `npm run typecheck`. The update script fetches `/openapi.json` from the installed binary, regenerates `src/gen/opencode-api.ts` and updates the pin. Type errors show where the API changed. Then run the smoke test.
+- The npm `@opencode-ai/sdk` only goes up to 1.19.x (the v1 API), which is why the types are generated from the installed server's spec.
+
+## Model config
+
+The extension has no model config of its own: the opencode server it starts reads your normal opencode config (`~/.config/opencode/opencode.json`), so models, providers, agents and permissions are shared with the opencode CLI.
+
+opencode 2.5 uses `providers` / `package` / `settings` / `agents`. The 1.x keys (`provider` / `npm` / `options` / `agent`) are **silently ignored**, and custom models need `modelID`. Example for an OpenAI-compatible gateway such as LiteLLM or vLLM:
+
+```json
+{
+  "providers": {
+    "litellm": {
+      "package": "@ai-sdk/openai-compatible",
+      "settings": { "baseURL": "http://localhost:4000/v1", "apiKey": "{env:LITELLM_API_KEY}" },
+      "models": { "my-model": { "modelID": "my-model", "name": "My model" } }
+    }
+  },
+  "model": "litellm/my-model"
+}
+```
+
+## Develop
+
+```bash
+npm install
+npm run build          # or: npm run watch
+npm run typecheck
+# Headless integration test (needs a git repo and a working default model):
+npx esbuild scripts/smoke.ts --bundle --platform=node --outfile=/tmp/ocv-smoke.js && node /tmp/ocv-smoke.js /path/to/git/repo
+# Package (vsce needs Node >= 20; VSCodium's bundled node works):
+npx @vscode/vsce package --no-dependencies
+codium --install-extension opencode-vsc-<version>.vsix --force
+```
+
+Or press F5 in this folder to open an Extension Development Host on `/tmp/ocv-smoke-repo`.
+
+## Status
+
+Verified headlessly against opencode 2.5.0 with a self-hosted model behind LiteLLM:
+- server start and auth
+- event stream
+- prompting with tool calls
+- client-MCP tool calls
+- worktree child isolation and result delivery to the parent
+- worktree removal
+
+The webview UI has not yet been tested by hand.
+
+## Roadmap
+
+1. **Hardening:** check the UI by hand, render history tool parts, handle reconnects after a server restart.
+2. **Review UX:** inline diff decorations per edit (from `session.tool.success` metadata or the `/diff` patch), accept/revert per turn via `session.revert.*`, a checkpoint timeline.
+3. **Composer:** `@file` and `@agent` mentions, slash commands from `/api/command`, image paste, a queued-message indicator.
+4. **Agents:** per-agent token and cost display, auto-commit on finish, a merge-conflict helper.
+5. **Policy:** disable opencode's hosted `opencode/*` free models when code must stay on-prem (see below), and a team LiteLLM gateway with per-user keys.
+
+> ⚠️ opencode 2.5 always lists its own hosted `opencode/*` models, which send prompts to opencode.ai. Only your configured default is used unless someone picks one of those in the model menu. Hide or deny them if code must stay on-prem (`policies` with `provider.use` deny in config).

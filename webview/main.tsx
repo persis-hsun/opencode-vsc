@@ -1,0 +1,1406 @@
+import { createContext, Fragment, render } from "preact";
+import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import "katex/dist/katex.min.css";
+import { renderMarkdown } from "./markdown";
+import type { AgentNode, Completion, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
+import "./style.css";
+
+declare function acquireVsCodeApi(): { postMessage(m: WebviewToHost): void; getState(): any; setState(s: any): void };
+const vscode = acquireVsCodeApi();
+const send = (m: WebviewToHost) => vscode.postMessage(m);
+const saveState = (patch: Record<string, unknown>) => vscode.setState({ ...(vscode.getState() ?? {}), ...patch });
+
+type State = Extract<HostToWebview, { type: "state" }>;
+
+function App() {
+  const [st, setSt] = useState<State | null>(null);
+  const [history, setHistory] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [find, setFind] = useState<{ query: string; idx: number } | null>(null);
+  const [jump, setJump] = useState<string | null>(null);
+  // Page stack: chat → subagent tree → subagent transcript (→ its subagents …). Back pops.
+  const [pages, setPages] = useState<Page[]>([{ kind: "chat" }]);
+  const page = pages[pages.length - 1];
+  const push = (p: Page) => setPages((ps) => [...ps, p]);
+  const back = () => setPages((ps) => (ps.length > 1 ? ps.slice(0, -1) : ps));
+  const home = () => setPages([{ kind: "chat" }]);
+  // Tell the host which subagent transcript to stream into this tab.
+  const viewID = page.kind === "agent" ? page.id : undefined;
+  useEffect(() => send({ type: "viewSession", id: viewID }), [viewID]);
+  useEffect(() => home(), [st?.active?.id]);
+  useEffect(() => {
+    if (pages.length < 2) return;
+    const on = (e: KeyboardEvent | MouseEvent) => {
+      const typing = (e.target as HTMLElement)?.closest?.("input, textarea");
+      if (e instanceof KeyboardEvent ? (e.key === "Escape" && !typing) || (e.altKey && e.key === "ArrowLeft") : e.button === 3) {
+        e.preventDefault();
+        back();
+      }
+    };
+    window.addEventListener("keydown", on);
+    window.addEventListener("mouseup", on);
+    return () => {
+      window.removeEventListener("keydown", on);
+      window.removeEventListener("mouseup", on);
+    };
+  }, [pages.length]);
+  useEffect(() => {
+    const on = (e: MessageEvent<HostToWebview>) => {
+      if (e.data?.type === "scrollTo") return setJump(e.data.id);
+      if (e.data?.type === "openFind") return setFind((f) => f ?? { query: "", idx: 0 });
+      if (e.data?.type !== "state") return;
+      setSt(e.data);
+      // Persist the session and this tab's ownership token so both survive a window reload.
+      saveState({ sessionID: e.data.active?.id, panelToken: e.data.panelToken });
+    };
+    window.addEventListener("message", on);
+    send({ type: "ready" });
+    return () => window.removeEventListener("message", on);
+  }, []);
+  if (!st) return <div class="center muted">Starting OpenCode…</div>;
+
+  const pickSession = (id?: string) => {
+    setHistory(false);
+    id ? send({ type: "selectSession", id }) : send({ type: "newSession" });
+  };
+
+  const openAgent = (id: string) => (id === st.active?.id ? home() : push({ kind: "agent", id }));
+
+  if (page.kind === "agents" && st.agentTree)
+    return (
+      <div class="app">
+        <PageHeader onBack={back} crumbs={crumbs(pages, st)} title="Subagents" />
+        <AgentsPage tree={st.agentTree} onOpen={openAgent} />
+      </div>
+    );
+  if (page.kind === "agent") {
+    const node = findNode(st.agentTree, page.id);
+    const v = st.viewing?.id === page.id ? st.viewing : undefined;
+    return (
+      <div class="app">
+        <PageHeader
+          onBack={back}
+          crumbs={crumbs(pages, st)}
+          title={v?.title ?? node?.title ?? "Subagent"}
+          status={node ?? (v && { busy: v.busy })}
+          tags={[node?.agent ?? v?.agent, node?.branch].filter(Boolean) as string[]}
+          action={
+            (v?.busy || node?.busy) && st.ownership.state === "owner" ? (
+              <button class="secondary" onClick={() => send({ type: "interruptSession", id: page.id })} title="Stop this subagent">
+                ■ Stop
+              </button>
+            ) : undefined
+          }
+        />
+        {v ? (
+          <AgentCtx.Provider value={{ tree: st.agentTree, open: openAgent }}>
+            <Transcript s={v} find={null} jump={null} onJumped={() => {}} nested onOpenAgent={openAgent} />
+          </AgentCtx.Provider>
+        ) : (
+          <div class="center muted">Loading transcript…</div>
+        )}
+        <div class="column">
+          <div class="muted small subagent-foot">Subagents work on their own; their final reply is delivered to the parent conversation.</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div class="app">
+      <TopBar st={st} onHistory={() => setHistory(!history)} onNew={() => pickSession()} historyOpen={history} onAgents={() => push({ kind: "agents" })} />
+      {history && <History sessions={st.sessions} activeID={st.active?.id} onPick={pickSession} />}
+      {st.error && (
+        <div class="column">
+          <div class="banner error">{st.error}</div>
+        </div>
+      )}
+      {st.active && find && <FindBar s={st.active} find={find} setFind={setFind} />}
+      {st.active ? (
+        <AgentCtx.Provider value={{ tree: st.agentTree, open: openAgent }}>
+          <Transcript s={st.active} find={find} jump={jump} onJumped={() => setJump(null)} onOpenAgent={openAgent} />
+        </AgentCtx.Provider>
+      ) : <Welcome st={st} onPick={pickSession} />}
+      {st.active && st.ownership.state !== "owner" && <OwnershipBanner st={st} />}
+      <Composer st={st} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
+      {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
+    </div>
+  );
+}
+
+function TopBar({ st, onHistory, onNew, historyOpen, onAgents }: { st: State; onHistory: () => void; onNew: () => void; historyOpen: boolean; onAgents: () => void }) {
+  const title = st.active ? st.active.title : "New conversation";
+  return (
+    <div class="topbar">
+      <div class="column tb-row">
+      {!st.connected && <span class="dot bad" title="Not connected to opencode" />}
+      <EditableTitle st={st} />
+      <AgentsButton tree={st.agentTree} onClick={onAgents} />
+      <button class={`ghost ${historyOpen ? "on" : ""}`} onClick={onHistory} title="Past conversations">
+        History
+      </button>
+      <button class="ghost" onClick={onNew} title="New conversation in this tab">
+        ＋ New
+      </button>
+      </div>
+    </div>
+  );
+}
+
+/** Session title in the top bar; click to rename (Enter saves, Esc cancels). */
+function EditableTitle({ st }: { st: State }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const title = st.active ? st.active.title : "New conversation";
+  const canEdit = !!st.active && st.ownership.state === "owner";
+  const commit = () => {
+    const t = draft.trim();
+    setEditing(false);
+    if (t && t !== title) send({ type: "rename", title: t });
+  };
+  if (editing)
+    return (
+      <input
+        class="tb-title-input"
+        value={draft}
+        autoFocus
+        onFocus={(e) => (e.target as HTMLInputElement).select()}
+        onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            setEditing(false);
+          }
+        }}
+        onBlur={commit}
+      />
+    );
+  return (
+    <span
+      class={`tb-title ${canEdit ? "editable" : ""}`}
+      title={canEdit ? `${st.active?.directory ?? ""}\nClick to rename` : st.active?.directory}
+      onClick={() => {
+        if (!canEdit) return;
+        setDraft(title);
+        setEditing(true);
+      }}
+    >
+      {st.active?.parentID && <span class="pill">subagent</span>}
+      {title}
+    </span>
+  );
+}
+
+function ago(t: number) {
+  const s = (Date.now() - t) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+function SessionList({ sessions, activeID, onPick, limit }: { sessions: SessionSummary[]; activeID?: string; onPick: (id: string) => void; limit?: number }) {
+  if (!sessions.length) return <div class="muted">No conversations yet.</div>;
+  return (
+    <div class="slist">
+      {sessions.slice(0, limit ?? sessions.length).map((s) => (
+        <div class={`srow ${s.id === activeID ? "active" : ""}`} onClick={() => onPick(s.id)}>
+          {s.busy && <span class="dot busy" />}
+          <span class="stitle">{s.title}</span>
+          <span class="muted">{ago(s.updated)}</span>
+          <button
+            class="srow-del"
+            title="Delete or archive…"
+            onClick={(e) => {
+              e.stopPropagation();
+              send({ type: "deleteSession", id: s.id });
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+              <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5" />
+            </svg>
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function History({ sessions, activeID, onPick }: { sessions: SessionSummary[]; activeID?: string; onPick: (id?: string) => void }) {
+  return (
+    <div class="history">
+      <div class="column">
+        <SessionList sessions={sessions} activeID={activeID} onPick={onPick} />
+      </div>
+    </div>
+  );
+}
+
+function Welcome({ st, onPick }: { st: State; onPick: (id?: string) => void }) {
+  const model = st.defaultModel ? `${st.defaultModel.providerID}/${st.defaultModel.id}` : "no default model";
+  return (
+    <div class="transcript">
+      <div class="column welcome">
+        <div class="logo">&gt;_</div>
+        <h2>What should we build?</h2>
+        <p class="muted">
+          {st.connected ? `opencode ${st.serverVersion ?? ""} · ${model}` : "Connecting to opencode…"}
+        </p>
+        <div class="tips">
+          <div><kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> newline · <kbd>Esc</kbd> stop · <kbd>Shift+Tab</kbd> switch mode</div>
+          <div><code>/worktree &lt;task&gt;</code> run a task in an isolated git worktree</div>
+          <div><code>/</code> opens the command menu (same commands as the opencode CLI)</div>
+        </div>
+        {st.sessions.length > 0 && (
+          <div class="recent">
+            <div class="label">Recent</div>
+            <SessionList sessions={st.sessions} onPick={onPick} limit={6} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function itemText(it: Item): string {
+  switch (it.kind) {
+    case "user":
+    case "text":
+    case "reasoning":
+    case "notice":
+      return it.text;
+    case "tool":
+      return `${toolSummary(it.name, it.input).title}\n${it.output ?? ""}\n${it.error ?? ""}`;
+    case "permission":
+      return `${it.action} ${it.resources.join(" ")} ${it.message ?? ""}`;
+    case "subagentResult":
+      return `${it.description ?? ""}\n${it.text}`;
+    case "form":
+      return [it.title, ...it.fields.flatMap((f) => [f.title, f.description, ...(f.options ?? []).map((o) => o.label)])].filter(Boolean).join("\n");
+  }
+}
+
+function findHits(s: SessionView, query: string): string[] {
+  const q = query.trim().toLowerCase();
+  return q ? s.items.filter((it) => itemText(it).toLowerCase().includes(q)).map((it) => it.id) : [];
+}
+
+function FindBar({ s, find, setFind }: { s: SessionView; find: { query: string; idx: number }; setFind: (f: { query: string; idx: number } | null) => void }) {
+  const hits = findHits(s, find.query);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  const step = (d: number) => hits.length && setFind({ ...find, idx: (find.idx + d + hits.length) % hits.length });
+  return (
+    <div class="findbar">
+      <div class="column tb-row">
+        <input
+          ref={ref}
+          placeholder="Find in session"
+          value={find.query}
+          onInput={(e) => setFind({ query: (e.target as HTMLInputElement).value, idx: 0 })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              step(e.shiftKey ? -1 : 1);
+            }
+            if (e.key === "Escape") setFind(null);
+          }}
+        />
+        <span class="muted small">{find.query ? (hits.length ? `${Math.min(find.idx, hits.length - 1) + 1} of ${hits.length}` : "No results") : ""}</span>
+        <button class="ghost" title="Previous (Shift+Enter)" onClick={() => step(-1)}>↑</button>
+        <button class="ghost" title="Next (Enter)" onClick={() => step(1)}>↓</button>
+        <button class="ghost" title="Close (Esc)" onClick={() => setFind(null)}>✕</button>
+      </div>
+    </div>
+  );
+}
+
+/** Lets transcript cards look up live subagent status and open a subagent's page. */
+const AgentCtx = createContext<{ tree?: AgentNode; open: (id: string) => void }>({ open: () => {} });
+
+type Page = { kind: "chat" } | { kind: "agents" } | { kind: "agent"; id: string };
+
+function flatten(n: AgentNode | undefined): AgentNode[] {
+  return n ? n.children.flatMap((c) => [c, ...flatten(c)]) : [];
+}
+function findNode(n: AgentNode | undefined, id: string): AgentNode | undefined {
+  if (!n) return;
+  if (n.id === id) return n;
+  for (const c of n.children) {
+    const hit = findNode(c, id);
+    if (hit) return hit;
+  }
+}
+function crumbs(pages: Page[], st: State): string[] {
+  return pages.slice(0, -1).map((p) =>
+    p.kind === "chat" ? st.active?.title ?? "Chat" : p.kind === "agents" ? "Subagents" : findNode(st.agentTree, p.id)?.title ?? "Subagent",
+  );
+}
+
+function AgentsIcon() {
+  return (
+    <svg class="agents-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+      <circle cx="8" cy="3.2" r="2" />
+      <circle cx="3.2" cy="12.6" r="2" />
+      <circle cx="12.8" cy="12.6" r="2" />
+      <path d="M8 5.2v3M8 8.2L4.2 10.8M8 8.2l3.8 2.6" />
+    </svg>
+  );
+}
+
+/** Top-bar button: subagent count with a green light while any is working, grey when all are idle. */
+function AgentsButton({ tree, onClick }: { tree?: AgentNode; onClick: () => void }) {
+  const all = flatten(tree);
+  if (!all.length) return null;
+  const active = all.filter((a) => a.busy).length;
+  return (
+    <button
+      class={`ghost agents-btn ${active ? "active" : ""}`}
+      onClick={onClick}
+      title={`${active} working · ${all.length} subagent${all.length === 1 ? "" : "s"} in total — click for the overview`}
+    >
+      <span class={`agent-dot ${active ? "on" : ""}`} />
+      <AgentsIcon />
+      <span class="agents-count">{active ? active : all.length}</span>
+      <span class="muted agents-label">{active ? "working" : "idle"}</span>
+    </button>
+  );
+}
+
+function PageHeader({
+  onBack,
+  crumbs,
+  title,
+  status,
+  tags,
+  action,
+}: {
+  onBack: () => void;
+  crumbs: string[];
+  title: string;
+  status?: { busy: boolean };
+  tags?: string[];
+  action?: any;
+}) {
+  return (
+    <div class="topbar page-header">
+      <div class="column tb-row">
+        <button class="ghost back-btn" onClick={onBack} title="Back (Esc or Alt+←)">
+          ← Back
+        </button>
+        <div class="ph-main">
+          <div class="crumbs muted">
+            {crumbs.map((c, i) => (
+              <span>
+                {i > 0 && <span class="sep">›</span>}
+                {truncate(c, 40)}
+              </span>
+            ))}
+          </div>
+          <div class="ph-title">
+            {status && <span class={`agent-dot ${status.busy ? "on" : ""}`} title={status.busy ? "Working" : "Idle"} />}
+            <span class="tb-title">{title}</span>
+            {tags?.map((t) => (
+              <span class="tag">{t}</span>
+            ))}
+          </div>
+        </div>
+        {action}
+      </div>
+    </div>
+  );
+}
+
+function truncate(s: string, n: number) {
+  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+}
+
+/** Tree overview of every subagent under the tab's session. */
+function AgentsPage({ tree, onOpen }: { tree: AgentNode; onOpen: (id: string) => void }) {
+  const all = flatten(tree);
+  const active = all.filter((a) => a.busy).length;
+  return (
+    <div class="transcript">
+      <div class="column">
+        <div class="agents-summary muted">
+          <span class={`agent-dot ${active ? "on" : ""}`} /> {active} working · {all.length - active} idle · {all.length} total
+        </div>
+        <ul class="agent-tree root">
+          <AgentRow n={tree} onOpen={onOpen} root />
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function AgentRow({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => void; root?: boolean }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <li>
+      <div class={`agent-row ${root ? "is-root" : ""}`} onClick={() => onOpen(n.id)} title={n.directory}>
+        {n.children.length > 0 ? (
+          <span
+            class="twisty"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(!open);
+            }}
+          >
+            {open ? "▾" : "▸"}
+          </span>
+        ) : (
+          <span class="twisty" />
+        )}
+        <span class={`agent-dot ${n.busy ? "on" : ""}`} title={n.busy ? "Working" : "Idle"} />
+        <span class="agent-title">{root ? `${n.title}` : n.title}</span>
+        {root && <span class="tag">this conversation</span>}
+        {!root && n.agent && <span class="tag">{n.agent}</span>}
+        {n.branch && <span class="tag branch" title={`worktree · ${n.worktreeState ?? ""}`}>⎇ {n.branch}</span>}
+        <span class="spacer" />
+        <span class="muted agent-meta">
+          {n.busy ? "working" : "idle"}
+          {n.updated ? ` · ${ago(n.updated)}` : ""}
+          {n.children.length ? ` · ${n.children.length} sub` : ""}
+        </span>
+        <span class="muted chev">›</span>
+      </div>
+      {open && n.children.length > 0 && (
+        <ul class="agent-tree">
+          {n.children.map((c) => (
+            <AgentRow n={c} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function OwnershipBanner({ st }: { st: State }) {
+  const o = st.ownership;
+  return (
+    <div class="column">
+      <div class="banner owner-banner">
+        <div>
+          {o.note && <div><b>{o.note}</b></div>}
+          {o.state === "other" ? (
+            <span>This session is active in <b>{o.ownerLabel ?? "another window"}</b>. You can read it here; take over to continue working in this tab.</span>
+          ) : (
+            <span>This session isn't active anywhere right now.</span>
+          )}
+        </div>
+        <button onClick={() => send({ type: "takeOver" })}>{o.state === "other" ? "Take over" : "Continue here"}</button>
+      </div>
+    </div>
+  );
+}
+
+function Transcript({
+  s,
+  find,
+  jump,
+  onJumped,
+  nested,
+  onOpenAgent,
+}: {
+  s: SessionView;
+  find: { query: string; idx: number } | null;
+  jump: string | null;
+  onJumped: () => void;
+  /** Shown as a subagent page inside a tab (the page header handles navigation). */
+  nested?: boolean;
+  onOpenAgent: (id: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const hits = find ? findHits(s, find.query) : [];
+  const current = hits.length ? hits[Math.min(find!.idx, hits.length - 1)] : null;
+  const target = jump ?? current;
+  useEffect(() => {
+    const el = ref.current;
+    if (target) {
+      stick.current = false;
+      document.getElementById(`it-${target}`)?.scrollIntoView({ block: "center" });
+      if (jump) onJumped();
+    } else if (el && stick.current) el.scrollTop = el.scrollHeight;
+  });
+  return (
+    <div
+      class="transcript"
+      ref={ref}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      }}
+    >
+      <div class="column">
+      {s.parentID && !nested && (
+        <div class="banner info">
+          Subagent session · <a onClick={() => send({ type: "selectSession", id: s.parentID! })}>back to parent</a>
+          <div class="muted">{s.directory}</div>
+        </div>
+      )}
+      {s.items.map((it) => {
+        const cls = `item ${hits.includes(it.id) ? "hit" : ""} ${it.id === current || it.id === jump ? "current" : ""}`;
+        if (it.kind !== "user")
+          return (
+            <div key={it.id} id={`it-${it.id}`} class={cls}>
+              <ItemView it={it} sessionID={s.id} />
+            </div>
+          );
+        // Prompts stick to the top while you scroll through their answer (each later prompt covers the
+        // earlier one). The zero-height anchor marks where the prompt really is, for jumping back to it.
+        return (
+          <Fragment key={it.id}>
+            <div id={`it-${it.id}`} class="prompt-anchor" />
+            <div class={`${cls} prompt-sticky`}>
+              <UserPrompt
+                text={it.text}
+                onJump={() => {
+                  stick.current = false;
+                  document.getElementById(`it-${it.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+                }}
+              />
+            </div>
+          </Fragment>
+        );
+      })}
+      {s.busy && <div class="working">Working…</div>}
+      </div>
+    </div>
+  );
+}
+
+/** A user prompt: long ones are clamped with an Expand button on hover; clicking elsewhere jumps to it. */
+function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2 || expanded);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, expanded]);
+  return (
+    <div class={`msg user prompt ${expanded ? "expanded" : "clamped"} ${overflows && !expanded ? "has-more" : ""}`} onClick={onJump} title="Go to this prompt">
+      <div class="prompt-text" ref={ref}>
+        {text}
+      </div>
+      {overflows && (
+        <button
+          class="prompt-expand"
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(!expanded);
+          }}
+        >
+          {expanded ? "Collapse" : "Expand"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
+  switch (it.kind) {
+    case "user":
+      return <div class="msg user">{it.text}</div>;
+    case "text":
+      return <div class="msg assistant"><Markdown text={it.text} /></div>;
+    case "reasoning":
+      return (
+        <details class="reasoning" open={it.streaming}>
+          <summary>Thinking{it.streaming ? "…" : ""}</summary>
+          <div class="pre">{it.text}</div>
+        </details>
+      );
+    case "tool":
+      return SUBAGENT_TOOLS.has(it.name) ? <SubagentCard it={it} /> : <ToolCard it={it} />;
+    case "subagentResult":
+      return <SubagentResultCard it={it} />;
+    case "permission":
+      return (
+        <div class={`permission ${it.state}`}>
+          <div>
+            <b>Permission:</b> {it.action} <code>{it.resources.join(", ")}</code>
+          </div>
+          {it.message && <div class="muted">{it.message}</div>}
+          {it.state === "pending" ? (
+            <div class="buttons">
+              <button onClick={() => send({ type: "permission", sessionID, requestID: it.id, decision: "once" })}>Allow once</button>
+              <button onClick={() => send({ type: "permission", sessionID, requestID: it.id, decision: "always" })}>Always allow</button>
+              <button class="secondary" onClick={() => send({ type: "permission", sessionID, requestID: it.id, decision: "reject" })}>
+                Reject
+              </button>
+            </div>
+          ) : (
+            <div class="muted">→ {it.state}</div>
+          )}
+        </div>
+      );
+    case "notice":
+      return <div class={`notice ${it.level}`}>{it.text}</div>;
+    case "form":
+      return <FormCard it={it} sessionID={sessionID} />;
+  }
+}
+
+const OTHER = "\u0000other";
+
+function fieldVisible(f: FormField, answer: FormAnswer): boolean {
+  if (f.hidden) return false;
+  return (f.when ?? []).every((w) => {
+    const v = answer[w.key];
+    const eq = Array.isArray(v) ? v.includes(String(w.value)) : v === w.value || String(v) === String(w.value);
+    return w.op === "eq" ? eq : !eq;
+  });
+}
+
+function hasValue(v: FormValue | undefined): boolean {
+  return Array.isArray(v) ? v.length > 0 : v !== undefined && v !== "";
+}
+
+/**
+ * A form from opencode (the `question` tool, or a plugin/integration asking for input).
+ * The agent is blocked until it's answered or dismissed.
+ */
+function FormCard({ it, sessionID }: { it: Extract<Item, { kind: "form" }>; sessionID: string }) {
+  // Picks per field; OTHER in a pick means "use the free text in other[key]".
+  const [picks, setPicks] = useState<Record<string, FormValue>>(() => {
+    const init: Record<string, FormValue> = {};
+    for (const f of it.fields) if (f.default !== undefined) init[f.key] = f.default;
+    return init;
+  });
+  const [other, setOther] = useState<Record<string, string>>({});
+  const [sent, setSent] = useState(false);
+  const isQuestion = it.formKind === "question";
+
+  // Resolve "Other" picks into the real answer.
+  const answer: FormAnswer = {};
+  for (const f of it.fields) {
+    const v = picks[f.key];
+    const txt = (other[f.key] ?? "").trim();
+    if (Array.isArray(v)) {
+      const vals = v.filter((x) => x !== OTHER);
+      if (v.includes(OTHER) && txt) vals.push(txt);
+      answer[f.key] = vals;
+    } else if (v === OTHER) {
+      if (txt) answer[f.key] = txt;
+    } else if (v !== undefined && v !== "") answer[f.key] = f.type === "number" || f.type === "integer" ? Number(v) : v;
+  }
+  const visible = it.fields.filter((f) => fieldVisible(f, answer));
+  const out: FormAnswer = {};
+  for (const f of visible) if (f.key in answer && f.type !== "external") out[f.key] = answer[f.key];
+  const missing = visible.filter((f) => f.type !== "external" && f.type !== "boolean" && (f.required || isQuestion) && !hasValue(out[f.key]));
+
+  if (it.state !== "pending") {
+    return (
+      <div class={`form done ${it.state}`}>
+        <div class="form-title">{it.title}</div>
+        {it.state === "cancelled" ? (
+          <div class="muted">Dismissed without answering.</div>
+        ) : (
+          it.fields.map((f) =>
+            it.answer && f.key in it.answer ? (
+              <div class="form-summary">
+                <span class="muted">{f.description ?? f.title ?? f.key}</span> → <b>{fmtAnswer(f, it.answer[f.key])}</b>
+              </div>
+            ) : null,
+          )
+        )}
+      </div>
+    );
+  }
+
+  const set = (key: string, v: FormValue) => setPicks((p) => ({ ...p, [key]: v }));
+  const toggle = (key: string, v: string) =>
+    setPicks((p) => {
+      const cur = Array.isArray(p[key]) ? (p[key] as string[]) : [];
+      return { ...p, [key]: cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v] };
+    });
+  const submit = () => {
+    if (missing.length || sent) return;
+    setSent(true);
+    send({ type: "formReply", sessionID, formID: it.id, answer: out });
+  };
+
+  return (
+    <div class="form pending">
+      <div class="form-title">{it.title}</div>
+      {visible.map((f) => {
+        const v = picks[f.key];
+        const label = f.description ?? f.title ?? f.key;
+        const multi = f.type === "multiselect";
+        return (
+          <div class="form-field">
+            {f.title && f.description && <span class="tag">{f.title}</span>}
+            <div class="form-q">
+              {label}
+              {multi && <span class="muted"> (choose any)</span>}
+            </div>
+            {f.type === "external" ? (
+              <button class="secondary" onClick={() => f.url && send({ type: "openExternal", url: f.url })}>
+                Open {f.url}
+              </button>
+            ) : f.type === "boolean" ? (
+              <label class="form-opt">
+                <input type="checkbox" checked={!!v} onChange={(e) => set(f.key, (e.target as HTMLInputElement).checked)} />
+                <span>Yes</span>
+              </label>
+            ) : f.options?.length ? (
+              <div class="form-opts">
+                {[...f.options, ...(f.custom ? [{ value: OTHER, label: "Other…", description: undefined }] : [])].map((o) => {
+                  const on = multi ? Array.isArray(v) && v.includes(o.value) : v === o.value;
+                  return (
+                    <label class={`form-opt ${on ? "on" : ""}`}>
+                      <input
+                        type={multi ? "checkbox" : "radio"}
+                        name={`${it.id}:${f.key}`}
+                        checked={on}
+                        onChange={() => (multi ? toggle(f.key, o.value) : set(f.key, o.value))}
+                      />
+                      <span>
+                        {o.label}
+                        {o.description && o.description !== o.label && <span class="muted"> — {o.description}</span>}
+                      </span>
+                    </label>
+                  );
+                })}
+                {(multi ? Array.isArray(v) && v.includes(OTHER) : v === OTHER) && (
+                  <input
+                    class="form-text"
+                    autoFocus
+                    placeholder="Your answer"
+                    value={other[f.key] ?? ""}
+                    onInput={(e) => setOther((o) => ({ ...o, [f.key]: (e.target as HTMLInputElement).value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") submit();
+                    }}
+                  />
+                )}
+              </div>
+            ) : (
+              <input
+                class="form-text"
+                type={(f.type === "number" || f.type === "integer" ? "number" : "text") as any}
+                step={f.type === "integer" ? 1 : undefined}
+                min={f.minimum as any}
+                max={f.maximum as any}
+                placeholder={f.placeholder ?? ""}
+                value={(v as any) ?? ""}
+                onInput={(e) => set(f.key, (e.target as HTMLInputElement).value)}
+                onKeyDown={(e) => {
+                      if (e.key === "Enter") submit();
+                    }}
+              />
+            )}
+          </div>
+        );
+      })}
+      <div class="buttons">
+        <button disabled={missing.length > 0 || sent} onClick={submit} title={missing.length ? "Answer every question first" : ""}>
+          {sent ? "Sending…" : "Submit"}
+        </button>
+        <button class="secondary" disabled={sent} onClick={() => (setSent(true), send({ type: "formCancel", sessionID, formID: it.id }))}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function fmtAnswer(f: FormField, v: FormValue): string {
+  const label = (x: string) => f.options?.find((o) => o.value === x)?.label ?? x;
+  if (Array.isArray(v)) return v.length ? v.map(label).join(", ") : "(none)";
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return label(String(v));
+}
+
+function toolSummary(name: string, input: any): { title: string; path?: string } {
+  const p = input?.path ?? input?.filePath ?? input?.file;
+  switch (name) {
+    case "read":
+    case "write":
+    case "edit":
+    case "multiedit":
+    case "patch":
+      return { title: `${name} ${p ?? ""}`, path: p };
+    case "bash":
+    case "shell":
+      return { title: `$ ${input?.command ?? ""}` };
+    case "grep":
+    case "glob":
+      return { title: `${name} ${input?.pattern ?? ""}${input?.path ? ` in ${input.path}` : ""}` };
+    case "task":
+    case "subagent":
+      return { title: `${name}: ${input?.description ?? input?.agent ?? ""}` };
+    default:
+      return { title: `${name} ${input ? JSON.stringify(input).slice(0, 80) : ""}` };
+  }
+}
+
+const SUBAGENT_TOOLS = new Set(["subagent", "task", "ide_spawn_worktree_agent", "spawn_worktree_agent"]);
+
+function subagentSessionID(it: Extract<Item, { kind: "tool" }>): string | undefined {
+  return it.metadata?.sessionID ?? it.input?.sessionID ?? /\bses_[A-Za-z0-9]+/.exec(it.output ?? "")?.[0];
+}
+
+/** Inline card for a subagent spawn: live status light, agent, task; click opens its transcript. */
+function SubagentCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
+  const { tree, open } = useContext(AgentCtx);
+  const [showPrompt, setShowPrompt] = useState(false);
+  const sid = subagentSessionID(it);
+  const node = sid ? findNode(tree, sid) : undefined;
+  const input = it.input ?? {};
+  const desc = input.description ?? input.name ?? node?.title ?? (typeof input.task === "string" ? input.task.split("\n")[0] : "Subagent");
+  const agent = input.agent ?? node?.agent;
+  const followUp = !!input.sessionID;
+  const failed = it.status === "error";
+  const working = node ? node.busy : it.status === "pending" || it.status === "running";
+  const state = failed ? "failed" : !sid ? "starting…" : working ? "working" : "done";
+  const prompt: string | undefined = input.prompt ?? input.task;
+  return (
+    <div class={`subagent-card ${working ? "on" : ""} ${failed ? "failed" : ""} ${sid ? "clickable" : ""}`} onClick={() => sid && open(sid)} title={sid ? "Open the subagent's transcript" : ""}>
+      <div class="sa-row">
+        <span class={`agent-dot ${working && !failed ? "on" : ""}`} />
+        <AgentsIcon />
+        <span class="sa-desc">{followUp ? `Follow-up: ${desc}` : desc}</span>
+        {agent && <span class="tag">{agent}</span>}
+        {node?.branch && <span class="tag branch">⎇ {node.branch}</span>}
+        <span class="spacer" />
+        <span class={`sa-state muted ${working ? "live" : ""}`}>{state}</span>
+        {sid && <span class="sa-open">Open ›</span>}
+      </div>
+      {prompt && (
+        <div class="sa-prompt-wrap">
+          <a
+            class="sa-toggle muted"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowPrompt(!showPrompt);
+            }}
+          >
+            {showPrompt ? "▾ Hide instructions" : "▸ Instructions"}
+          </a>
+          {showPrompt && (
+            <div class="sa-prompt" onClick={(e) => e.stopPropagation()}>
+              <Markdown text={prompt} />
+            </div>
+          )}
+        </div>
+      )}
+      {failed && it.error && <div class="pre small err">{it.error}</div>}
+    </div>
+  );
+}
+
+/** A subagent's report arriving back in the parent: collapsed summary, expandable, links to the transcript. */
+function SubagentResultCard({ it }: { it: Extract<Item, { kind: "subagentResult" }> }) {
+  const { open } = useContext(AgentCtx);
+  const failed = it.state && !["completed", "succeeded", "idle"].includes(it.state);
+  return (
+    <details class={`subagent-result ${failed ? "failed" : ""}`}>
+      <summary>
+        <span class="sa-ret">↩</span>
+        <span>
+          {failed ? "Subagent stopped" : "Result from subagent"}
+          {it.description && <b>: {it.description}</b>}
+        </span>
+        {it.agent && <span class="tag">{it.agent}</span>}
+        <span class="spacer" />
+        <a
+          class="sa-open"
+          onClick={(e) => {
+            e.preventDefault();
+            open(it.childID);
+          }}
+        >
+          Open transcript ›
+        </a>
+      </summary>
+      <div class="sa-result-body">
+        <Markdown text={it.text} />
+      </div>
+    </details>
+  );
+}
+
+function ToolCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
+  const { title, path } = toolSummary(it.name, it.input);
+  const edits = ["edit", "write", "multiedit", "patch"].includes(it.name);
+  return (
+    <details class={`tool ${it.status}`}>
+      <summary>
+        <span class="status" />
+        <span class="title">{title}</span>
+        {path && (
+          <span class="actions">
+            <a title="Open file" onClick={(e) => (e.preventDefault(), send({ type: "openFile", path }))}>open</a>
+            {edits && it.status === "success" && (
+              <a title="Show diff" onClick={(e) => (e.preventDefault(), send({ type: "openDiff", path }))}>diff</a>
+            )}
+          </span>
+        )}
+      </summary>
+      {it.input !== undefined ? (
+        <div class="pre small">{typeof it.input === "string" ? it.input : JSON.stringify(it.input, null, 2)}</div>
+      ) : (
+        it.inputText && <div class="pre small">{it.inputText}</div>
+      )}
+      {it.error && <div class="pre small err">{it.error}</div>}
+      {it.output && <div class="pre small">{it.output.length > 8000 ? it.output.slice(0, 8000) + "\n…" : it.output}</div>}
+    </details>
+  );
+}
+
+/** Minimal markdown: fenced code, inline code, bold, links-as-text. */
+function Markdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <div class="md" onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+/** Links open in the browser (http) or the editor (paths, optionally with :line or #L<line>); code blocks get a copy button. */
+function onMarkdownClick(e: MouseEvent) {
+  const el = e.target as HTMLElement;
+  const copy = el.closest(".code-copy") as HTMLElement | null;
+  if (copy) {
+    e.preventDefault();
+    const code = copy.closest("pre")?.querySelector("code")?.textContent ?? "";
+    void navigator.clipboard.writeText(code).then(() => {
+      copy.textContent = "Copied";
+      setTimeout(() => (copy.textContent = "Copy"), 1200);
+    });
+    return;
+  }
+  const a = el.closest("a") as HTMLAnchorElement | null;
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute("href") ?? "";
+  if (/^(https?|mailto):/i.test(href)) return send({ type: "openExternal", url: href });
+  if (!href || href.startsWith("#")) return;
+  const m = /^(?:file:\/\/)?(.+?)(?:#L(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$/.exec(decodeURI(href));
+  if (m) send({ type: "openFile", path: m[1], line: m[2] || m[3] ? Number(m[2] || m[3]) : undefined });
+}
+
+function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
+  const [text, setText] = useState<string>(vscode.getState()?.draft ?? "");
+  const [menuSel, setMenuSel] = useState(0);
+  const [menuClosed, setMenuClosed] = useState(false);
+  const [openDD, setOpenDD] = useState<"model" | null>(null);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const busy = st.active?.busy;
+  const readOnly = !!st.active && st.ownership.state !== "owner";
+  const model = st.active?.model ?? st.defaultModel;
+  useEffect(() => ta.current?.focus(), [st.active?.id]);
+
+  // Mode (primary agent), cycled with Shift+Tab like Claude Code. The optimistic value makes the
+  // switch feel instant; it's dropped once the host's state agrees.
+  const primaryAgents = st.agents.filter((a) => a.mode !== "subagent");
+  const serverAgent = st.active?.agent ?? st.pendingAgent ?? primaryAgents.find((a) => a.id === "build")?.id ?? primaryAgents[0]?.id ?? "build";
+  const [optimisticAgent, setOptimisticAgent] = useState<string | null>(null);
+  useEffect(() => setOptimisticAgent(null), [serverAgent, st.active?.id]);
+  const agent = optimisticAgent ?? serverAgent;
+  const pickAgent = (id: string) => {
+    setOptimisticAgent(id);
+    send({ type: "setAgent", id });
+  };
+  const cycleAgent = () => {
+    if (readOnly || primaryAgents.length < 2) return;
+    const i = primaryAgents.findIndex((a) => a.id === agent);
+    pickAgent(primaryAgents[(i + 1) % primaryAgents.length].id);
+  };
+  const cycleRef = useRef(cycleAgent);
+  cycleRef.current = cycleAgent;
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleRef.current();
+      }
+    };
+    window.addEventListener("keydown", on, true);
+    return () => window.removeEventListener("keydown", on, true);
+  }, []);
+  const agentInfo = primaryAgents.find((a) => a.id === agent);
+
+  const grow = () => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 300) + "px";
+  };
+  const setDraft = (v: string) => {
+    setText(v);
+    saveState({ draft: v });
+    requestAnimationFrame(grow);
+  };
+
+  // Slash menu: open while the input is "/" + a command word with no space yet.
+  const slashQuery = /^\/(\S*)$/.exec(text)?.[1];
+  const matches = slashQuery === undefined || menuClosed ? [] : filterCommands(st.commands, slashQuery);
+  const sel = Math.min(menuSel, Math.max(0, matches.length - 1));
+
+  // Argument suggestions: "/<command> <arg>" for commands that take arguments (e.g. /cd directories).
+  const argMatch = /^\/(\S+) ([^\n]*)$/.exec(text);
+  const argCmd = argMatch ? st.commands.find((c) => c.name === argMatch[1] || c.aliases?.includes(argMatch[1])) : undefined;
+  const [comp, setComp] = useState<{ name: string; arg: string; items: Completion[] } | null>(null);
+  useEffect(() => {
+    const on = (e: MessageEvent<HostToWebview>) => e.data?.type === "completions" && setComp(e.data);
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, []);
+  useEffect(() => {
+    if (!argMatch || !argCmd?.args) return;
+    const t = setTimeout(() => send({ type: "complete", name: argMatch[1], arg: argMatch[2] }), 60);
+    return () => clearTimeout(t);
+  }, [text]);
+  const argItems =
+    argMatch && argCmd?.args && !menuClosed && comp && comp.name === argMatch[1] && comp.arg === argMatch[2]
+      ? comp.items.filter((i) => !(comp.items.length === 1 && i.value === argMatch[2]))
+      : [];
+  const argSel = Math.min(menuSel, Math.max(0, argItems.length - 1));
+  const pickArg = (c: Completion) => {
+    setDraft(`/${argMatch![1]} ${c.value}`);
+    setMenuSel(0);
+    ta.current?.focus();
+  };
+
+  const runCommand = (cmd: SlashCommand, args: string) => {
+    setDraft("");
+    switch (cmd.run) {
+      case "ui":
+        if (cmd.name === "new" || cmd.name === "clear") send({ type: "newSession" });
+        else if (cmd.name === "sessions" || cmd.name === "open") onHistory();
+        else if (cmd.name === "models") setOpenDD("model");
+        else if (cmd.name === "agents") cycleAgent();
+        else if (cmd.name === "help") onHelp();
+        else if (cmd.name === "find") onFind();
+        return;
+      default:
+        send({ type: "slash", name: cmd.name, args }); // host reports CLI-only commands
+    }
+  };
+  const choose = (cmd: SlashCommand) => {
+    if (cmd.args) {
+      setDraft(`/${cmd.name} `);
+      ta.current?.focus();
+    } else runCommand(cmd, "");
+  };
+
+  const submit = () => {
+    const t = text.trim();
+    if (!t) return;
+    const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(t);
+    const cmd = m && st.commands.find((c) => c.name === m[1] || c.aliases?.includes(m[1]));
+    if (cmd) return runCommand(cmd, m![2] ?? "");
+    if (readOnly) return; // the banner explains; slash commands above still work
+    send({ type: "send", text: t });
+    setDraft("");
+  };
+  return (
+    <div class="composer-wrap">
+      <div class="column">
+        <div class={`composer ${busy ? "busy" : ""}`}>
+          {matches.length > 0 && <SlashMenu items={matches} sel={sel} onHover={setMenuSel} onPick={choose} />}
+          {argItems.length > 0 && <ArgMenu items={argItems} sel={argSel} onHover={setMenuSel} onPick={pickArg} />}
+          <textarea
+            ref={ta}
+            rows={1}
+            placeholder={
+              readOnly
+                ? "Read-only: take over to send messages ( / commands like /find and /timeline still work)"
+                : busy
+                  ? "Add a follow-up (queued until the agent is done)…"
+                  : "Ask OpenCode to change, explain or fix something…  ( / for commands)"
+            }
+            value={text}
+            onInput={(e) => {
+              setDraft((e.target as HTMLTextAreaElement).value);
+              setMenuSel(0);
+              setMenuClosed(false);
+            }}
+            onKeyDown={(e) => {
+              if (argItems.length) {
+                const n = argItems.length;
+                if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
+                  e.preventDefault();
+                  return setMenuSel((argSel + 1) % n);
+                }
+                if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) {
+                  e.preventDefault();
+                  return setMenuSel((argSel - 1 + n) % n);
+                }
+                if (e.key === "Tab") {
+                  e.preventDefault();
+                  return pickArg(argItems[argSel]);
+                }
+                // Enter inserts the highlighted suggestion, unless what's typed is already a complete
+                // argument (e.g. "/cd src/"), in which case it runs the command.
+                if (e.key === "Enter" && !e.shiftKey) {
+                  const typed = argMatch![2];
+                  const complete = typed !== "" && (typed.endsWith("/") || argItems.some((i) => i.value === typed));
+                  if (!complete) {
+                    e.preventDefault();
+                    return pickArg(argItems[argSel]);
+                  }
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  return setMenuClosed(true);
+                }
+              }
+              if (matches.length) {
+                if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) {
+                  e.preventDefault();
+                  return setMenuSel((sel + 1) % matches.length);
+                }
+                if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) {
+                  e.preventDefault();
+                  return setMenuSel((sel - 1 + matches.length) % matches.length);
+                }
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  return choose(matches[sel]);
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  return setMenuClosed(true);
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+              if (e.key === "Escape" && busy) send({ type: "interrupt" });
+            }}
+          />
+          <div class="bar">
+            <span
+              class={`mode mode-${agent}`}
+              title={`${agentInfo?.description ?? ""}\nShift+Tab to switch mode`.trim()}
+              onClick={cycleAgent}
+            >
+              {agent === "build" ? "⏵⏵" : agent === "plan" ? "⏸" : "◆"} {agentInfo?.name ?? agent} mode
+              <span class="muted"> (shift+tab to cycle)</span>
+            </span>
+            <span class="spacer" />
+            <Dropdown
+              open={openDD === "model"}
+              setOpen={(o) => setOpenDD(o ? "model" : null)}
+              title="Model"
+              value={model ? `${model.providerID}/${model.id}` : ""}
+              groups={groupModels(st).map(([provider, models]) => ({
+                label: provider === "opencode" ? "opencode hosted · leaves your network" : provider,
+                warn: provider === "opencode",
+                items: models.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name })),
+              }))}
+              onPick={(v) => {
+                const i = v.indexOf("/");
+                send({ type: "setModel", providerID: v.slice(0, i), id: v.slice(i + 1) });
+              }}
+            />
+            {busy ? (
+              <button class="send stop" onClick={() => send({ type: "interrupt" })} title="Stop (Esc)">
+                ■
+              </button>
+            ) : (
+              <button class="send" disabled={!text.trim() || (readOnly && !text.trim().startsWith("/"))} onClick={submit} title="Send (Enter)">
+                ↑
+              </button>
+            )}
+          </div>
+        </div>
+        {st.active?.tokens && (
+          <div class="muted small tokens">
+            {fmt(st.active.tokens.input)} in · {fmt(st.active.tokens.output)} out · {fmt(st.active.tokens.cache.read)} cached
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface DDItem { value: string; label: string; hint?: string }
+interface DDGroup { label?: string; warn?: boolean; items: DDItem[] }
+
+/** Themed dropdown (native <select> popups ignore the VS Code theme). Opens upward. */
+function Dropdown({
+  title,
+  value,
+  groups,
+  onPick,
+  open,
+  setOpen,
+}: {
+  title: string;
+  value: string;
+  groups: DDGroup[];
+  onPick: (v: string) => void;
+  open: boolean;
+  setOpen: (o: boolean) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  const current = groups.flatMap((g) => g.items).find((i) => i.value === value);
+  return (
+    <div class="dd" ref={ref}>
+      <button class={`dd-btn ${open ? "on" : ""}`} title={title} onClick={() => setOpen(!open)}>
+        {current?.label ?? (value || title)} <span class="chev">▾</span>
+      </button>
+      {open && (
+        <div class="dd-menu" role="listbox">
+          {groups.map((g) => (
+            <div class="dd-group">
+              {g.label && <div class={`dd-label ${g.warn ? "warn" : ""}`}>{g.label}</div>}
+              {g.items.map((it) => (
+                <div
+                  class={`dd-item ${it.value === value ? "sel" : ""}`}
+                  title={it.hint}
+                  onClick={() => {
+                    setOpen(false);
+                    if (it.value !== value) onPick(it.value);
+                  }}
+                >
+                  <span class="check">{it.value === value ? "✓" : ""}</span>
+                  {it.label}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Fuzzy match like the opencode TUI: name prefix > name substring > subsequence of name,
+ * then subsequence of "name aliases description". Ties keep alphabetical order.
+ */
+function filterCommands(cmds: SlashCommand[], q: string): SlashCommand[] {
+  if (!q) return cmds;
+  const ql = q.toLowerCase();
+  const subseq = (hay: string) => {
+    let i = 0;
+    for (const ch of hay) if (ch === ql[i]) i++;
+    return i === ql.length;
+  };
+  const score = (c: SlashCommand) => {
+    const names = [c.name, ...(c.aliases ?? [])];
+    if (names.some((n) => n.startsWith(ql))) return 4;
+    if (names.some((n) => n.includes(ql))) return 3;
+    if (names.some(subseq)) return 2;
+    if (subseq(`${names.join(" ")} ${c.description}`.toLowerCase())) return 1;
+    return 0;
+  };
+  return cmds
+    .map((c) => [c, score(c)] as const)
+    .filter(([, s]) => s > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([c]) => c);
+}
+
+function ArgMenu({ items, sel, onHover, onPick }: { items: Completion[]; sel: number; onHover: (i: number) => void; onPick: (c: Completion) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    (ref.current?.children[sel] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
+  return (
+    <div class="slash-menu" ref={ref} role="listbox">
+      {items.map((c, i) => (
+        <div
+          class={`slash-item ${i === sel ? "sel" : ""}`}
+          onMouseEnter={() => onHover(i)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(c);
+          }}
+        >
+          <span class="slash-name">{c.label}</span>
+          {c.description && <span class="slash-desc">{c.description}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SlashMenu({ items, sel, onHover, onPick }: { items: SlashCommand[]; sel: number; onHover: (i: number) => void; onPick: (c: SlashCommand) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    (ref.current?.children[sel] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
+  return (
+    <div class="slash-menu" ref={ref} role="listbox">
+      {items.map((c, i) => (
+        <div
+          class={`slash-item ${i === sel ? "sel" : ""} ${c.run === "cli" ? "cli-only" : ""}`}
+          onMouseEnter={() => onHover(i)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(c);
+          }}
+        >
+          <span class="slash-name">/{c.name}</span>
+          <span class="slash-desc">{c.description}</span>
+          {c.run === "cli" && <span class="tag">CLI only</span>}
+          {c.source === "server" && <span class="tag">opencode</span>}
+          {c.source === "extension" && <span class="tag">VS Code</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HelpOverlay({ st, onClose }: { st: State; onClose: () => void }) {
+  return (
+    <div class="help-overlay" onClick={onClose}>
+      <div class="help-box" onClick={(e) => e.stopPropagation()}>
+        <div class="help-head">
+          <b>Commands</b>
+          <button class="ghost" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        {st.commands.map((c) => (
+          <div class={`help-row ${c.run === "cli" ? "cli-only" : ""}`}>
+            <code>/{c.name}</code>
+            {c.args && <span class="muted"> &lt;args&gt;</span>}
+            {c.aliases?.length ? <span class="muted"> ({c.aliases.map((a) => "/" + a).join(", ")})</span> : null}
+            <span class="slash-desc"> — {c.description}</span>
+            {c.run === "cli" && <span class="tag">CLI only</span>}
+          </div>
+        ))}
+        <div class="muted small" style="margin-top:8px">
+          Enter send · Shift+Enter newline · Esc stop · ↑/↓ or Ctrl+N/P in menus · Tab completes · Shift+Tab switches mode
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Configured providers first; opencode's hosted models last. */
+function groupModels(st: State): [string, State["models"]][] {
+  const by = new Map<string, State["models"]>();
+  for (const m of st.models) by.set(m.providerID, [...(by.get(m.providerID) ?? []), m]);
+  return [...by.entries()].sort(([a], [b]) => (a === "opencode" ? 1 : b === "opencode" ? -1 : a.localeCompare(b)));
+}
+
+const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+render(<App />, document.getElementById("root")!);
