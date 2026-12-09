@@ -888,9 +888,26 @@ function truncate(s: string, n: number) {
 }
 
 /** "/connect": pick an integration and a method (API key, OAuth, login command, external). */
+/**
+ * /connect — log in to a model provider (API key, OAuth or external command), like the opencode CLI.
+ * opencode 2.5 calls providers "integrations"; the catalog (~340 entries from models.dev) loads a few
+ * seconds after the server starts, so wait for it instead of showing an empty list.
+ */
 async function connectIntegration(c: OpencodeClient) {
-  const r = await c.request<any>("GET", "/api/integration");
-  const list = (r.data ?? []) as any[];
+  const fetchList = async () => ((await c.request<any>("GET", "/api/integration")).data ?? []) as any[];
+  let list = await fetchList();
+  if (!list.length)
+    list = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Loading the provider list from opencode…" },
+      async () => {
+        for (let i = 0; i < 30 && !list.length; i++) {
+          await new Promise((r) => setTimeout(r, 1000));
+          list = await fetchList();
+        }
+        return list;
+      },
+    );
+  if (!list.length) return void vscode.window.showWarningMessage("opencode returned no providers. Check its network access (the catalog comes from models.dev) and try again.");
   const integ = await vscode.window.showQuickPick(
     list
       .map((i) => ({
@@ -900,7 +917,7 @@ async function connectIntegration(c: OpencodeClient) {
         i,
       }))
       .sort((a, b) => Number(!!b.i.connections?.length) - Number(!!a.i.connections?.length)),
-    { title: "Connect an integration", matchOnDetail: true, placeHolder: "Search providers and services…" },
+    { title: "Connect a provider", matchOnDetail: true, placeHolder: `Search ${list.length} providers… (connected ones are listed first)` },
   );
   if (!integ) return;
   const methods = ((integ.i.methods ?? []) as any[]).filter((m) => m.type !== "env");

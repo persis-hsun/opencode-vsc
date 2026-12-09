@@ -66,13 +66,6 @@ function App() {
 
   const openAgent = (id: string) => (id === st.active?.id ? home() : push({ kind: "agent", id }));
 
-  if (page.kind === "agents" && st.agentTree)
-    return (
-      <div class="app">
-        <PageHeader onBack={back} crumbs={crumbs(pages, st)} title="Subagents" />
-        <AgentsPage tree={st.agentTree} onOpen={openAgent} />
-      </div>
-    );
   if (page.kind === "agent") {
     const node = findNode(st.agentTree, page.id);
     const v = st.viewing?.id === page.id ? st.viewing : undefined;
@@ -108,8 +101,14 @@ function App() {
 
   return (
     <div class="app">
-      <TopBar st={st} onHistory={() => setHistory(!history)} onNew={() => pickSession()} historyOpen={history} onAgents={() => push({ kind: "agents" })} />
-      {history && <History sessions={st.sessions} activeID={st.active?.id} onPick={pickSession} />}
+      <TopBar
+        st={st}
+        historyOpen={history}
+        setHistoryOpen={setHistory}
+        onPick={pickSession}
+        onNew={() => pickSession()}
+        onAgents={() => push({ kind: "agents" })}
+      />
       {st.error && (
         <div class="column">
           <div class="banner error">{st.error}</div>
@@ -124,23 +123,37 @@ function App() {
       {st.active && st.ownership.state !== "owner" && <OwnershipBanner st={st} />}
       <Composer st={st} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
+      {page.kind === "agents" && st.agentTree && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} />}
     </div>
   );
 }
 
-function TopBar({ st, onHistory, onNew, historyOpen, onAgents }: { st: State; onHistory: () => void; onNew: () => void; historyOpen: boolean; onAgents: () => void }) {
-  const title = st.active ? st.active.title : "New conversation";
+function TopBar({
+  st,
+  historyOpen,
+  setHistoryOpen,
+  onPick,
+  onNew,
+  onAgents,
+}: {
+  st: State;
+  historyOpen: boolean;
+  setHistoryOpen: (o: boolean) => void;
+  onPick: (id?: string) => void;
+  onNew: () => void;
+  onAgents: () => void;
+}) {
   return (
     <div class="topbar">
       <div class="column tb-row">
       {!st.connected && <span class="dot bad" title="Not connected to opencode" />}
       <EditableTitle st={st} />
       <AgentsButton tree={st.agentTree} onClick={onAgents} />
-      <button class={`ghost ${historyOpen ? "on" : ""}`} onClick={onHistory} title="Past conversations">
-        History
-      </button>
-      <button class="ghost" onClick={onNew} title="New conversation in this tab">
-        ＋ New
+      <HistoryDropdown st={st} open={historyOpen} setOpen={setHistoryOpen} onPick={onPick} />
+      <button class="icon-btn" onClick={onNew} title="New conversation" aria-label="New conversation">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M8 3v10M3 8h10" />
+        </svg>
       </button>
       </div>
     </div>
@@ -227,13 +240,115 @@ function SessionList({ sessions, activeID, onPick, limit }: { sessions: SessionS
   );
 }
 
-function History({ sessions, activeID, onPick }: { sessions: SessionSummary[]; activeID?: string; onPick: (id?: string) => void }) {
+/** History as a dropdown under its top-bar button: search, date groups, keyboard navigation, delete. */
+function HistoryDropdown({ st, open, setOpen, onPick }: { st: State; open: boolean; setOpen: (o: boolean) => void; onPick: (id?: string) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    setQ("");
+    setSel(0);
+    const onDown = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
+  const query = q.trim().toLowerCase();
+  const list = st.sessions.filter((s) => !query || s.title.toLowerCase().includes(query));
+  const groups = groupByDate(list);
+  const flat = groups.flatMap(([, items]) => items);
+  const cur = Math.min(sel, Math.max(0, flat.length - 1));
+  const pick = (id?: string) => {
+    setOpen(false);
+    onPick(id);
+  };
   return (
-    <div class="history">
-      <div class="column">
-        <SessionList sessions={sessions} activeID={activeID} onPick={onPick} />
-      </div>
+    <div class="hist-dd" ref={ref}>
+      <button class={`ghost ${open ? "on" : ""}`} onClick={() => setOpen(!open)} title="Past conversations">
+        History <span class="chev">▾</span>
+      </button>
+      {open && (
+        <div class="hist-menu">
+          <input
+            class="hist-search"
+            autoFocus
+            placeholder="Search conversations…"
+            value={q}
+            onInput={(e) => {
+              setQ((e.target as HTMLInputElement).value);
+              setSel(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
+                e.preventDefault();
+                setSel((cur + 1) % Math.max(1, flat.length));
+              } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
+                e.preventDefault();
+                setSel((cur - 1 + flat.length) % Math.max(1, flat.length));
+              } else if (e.key === "Enter" && flat[cur]) {
+                e.preventDefault();
+                pick(flat[cur].id);
+              } else if (e.key === "Escape") {
+                e.stopPropagation();
+                setOpen(false);
+              }
+            }}
+          />
+          <div class="hist-list">
+            {flat.length === 0 && <div class="muted hist-empty">{query ? "No matching conversations." : "No conversations yet."}</div>}
+            {groups.map(([label, items]) => (
+              <div class="hist-group">
+                <div class="dd-label">{label}</div>
+                {items.map((s) => {
+                  const i = flat.indexOf(s);
+                  return (
+                    <div
+                      class={`srow ${s.id === st.active?.id ? "active" : ""} ${i === cur ? "sel" : ""}`}
+                      onMouseEnter={() => setSel(i)}
+                      onClick={() => pick(s.id)}
+                      title={s.directory}
+                    >
+                      {s.busy ? <span class="agent-dot on" title="Working" /> : <span class="hist-gap" />}
+                      <span class="stitle">{s.title}</span>
+                      <span class="muted small">{ago(s.updated)}</span>
+                      <button
+                        class="srow-del"
+                        title="Delete or archive…"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          send({ type: "deleteSession", id: s.id });
+                        }}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function groupByDate(list: SessionSummary[]): [string, SessionSummary[]][] {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const today = day.getTime();
+  const yesterday = today - 86400000;
+  const week = today - 6 * 86400000;
+  const buckets: [string, SessionSummary[]][] = [["Today", []], ["Yesterday", []], ["Previous 7 days", []], ["Older", []]];
+  for (const s of list) buckets[s.updated >= today ? 0 : s.updated >= yesterday ? 1 : s.updated >= week ? 2 : 3][1].push(s);
+  return buckets.filter(([, items]) => items.length);
+}
+
+function TrashIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+      <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5" />
+    </svg>
   );
 }
 
@@ -416,59 +531,73 @@ function truncate(s: string, n: number) {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
-/** Tree overview of every subagent under the tab's session. */
-function AgentsPage({ tree, onOpen }: { tree: AgentNode; onOpen: (id: string) => void }) {
+/** Centered window with the subagent tree drawn as a diagram (cards joined by connector lines). */
+function AgentsModal({ tree, onOpen, onClose }: { tree: AgentNode; onOpen: (id: string) => void; onClose: () => void }) {
   const all = flatten(tree);
   const active = all.filter((a) => a.busy).length;
   return (
-    <div class="transcript">
-      <div class="column">
-        <div class="agents-summary muted">
-          <span class={`agent-dot ${active ? "on" : ""}`} /> {active} working · {all.length - active} idle · {all.length} total
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div class="modal agents-modal" role="dialog" aria-label="Subagents">
+        <div class="modal-head">
+          <AgentsIcon />
+          <span class="modal-title">Subagents</span>
+          <span class="muted small">
+            <span class={`agent-dot ${active ? "on" : ""}`} /> {active} working · {all.length - active} idle · {all.length} total
+          </span>
+          <span class="spacer" />
+          <button class="ghost modal-close" onClick={onClose} title="Close (Esc)">
+            ✕
+          </button>
         </div>
-        <ul class="agent-tree root">
-          <AgentRow n={tree} onOpen={onOpen} root />
-        </ul>
+        <div class="modal-body">
+          <div class="otree">
+            <ul>
+              <TreeNode n={tree} onOpen={onOpen} root />
+            </ul>
+          </div>
+        </div>
+        <div class="modal-foot muted small">
+          <span><span class="agent-dot on" /> working</span>
+          <span><span class="agent-dot" /> idle</span>
+          <span>Click a node to open its transcript</span>
+        </div>
       </div>
     </div>
   );
 }
 
-function AgentRow({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => void; root?: boolean }) {
+function TreeNode({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => void; root?: boolean }) {
   const [open, setOpen] = useState(true);
+  const kids = n.children;
   return (
-    <li>
-      <div class={`agent-row ${root ? "is-root" : ""}`} onClick={() => onOpen(n.id)} title={n.directory}>
-        {n.children.length > 0 ? (
-          <span
-            class="twisty"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(!open);
-            }}
-          >
-            {open ? "▾" : "▸"}
-          </span>
-        ) : (
-          <span class="twisty" />
-        )}
-        <span class={`agent-dot ${n.busy ? "on" : ""}`} title={n.busy ? "Working" : "Idle"} />
-        <span class="agent-title">{root ? `${n.title}` : n.title}</span>
-        {root && <span class="tag">this conversation</span>}
-        {!root && n.agent && <span class="tag">{n.agent}</span>}
-        {n.branch && <span class="tag branch" title={`worktree · ${n.worktreeState ?? ""}`}>⎇ {n.branch}</span>}
-        <span class="spacer" />
-        <span class="muted agent-meta">
+    <li class={n.busy ? "busy" : ""}>
+      <div class={`onode ${root ? "root" : ""} ${n.busy ? "on" : ""}`} onClick={() => onOpen(n.id)} title={`${n.title}\n${n.directory}`}>
+        <div class="onode-head">
+          <span class={`agent-dot ${n.busy ? "on" : ""}`} />
+          <span class="onode-title">{n.title}</span>
+        </div>
+        <div class="onode-meta">
+          {root ? <span class="tag">this conversation</span> : n.agent && <span class="tag">{n.agent}</span>}
+          {n.branch && <span class="tag branch">⎇ {n.branch}</span>}
+        </div>
+        <div class="onode-state muted">
           {n.busy ? "working" : "idle"}
           {n.updated ? ` · ${ago(n.updated)}` : ""}
-          {n.children.length ? ` · ${n.children.length} sub` : ""}
-        </span>
-        <span class="muted chev">›</span>
+        </div>
       </div>
-      {open && n.children.length > 0 && (
-        <ul class="agent-tree">
-          {n.children.map((c) => (
-            <AgentRow n={c} onOpen={onOpen} />
+      {kids.length > 0 && (
+        <button
+          class="onode-toggle"
+          onClick={() => setOpen(!open)}
+          title={open ? "Collapse" : "Expand"}
+        >
+          {open ? "−" : `+${kids.length}`}
+        </button>
+      )}
+      {open && kids.length > 0 && (
+        <ul>
+          {kids.map((c) => (
+            <TreeNode n={c} onOpen={onOpen} />
           ))}
         </ul>
       )}
@@ -513,6 +642,17 @@ function Transcript({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // The prompt currently pinned at the top (gets a shadow and a fade so the text under it doesn't crowd it).
+  const [stuckID, setStuckID] = useState<string | null>(null);
+  const updateStuck = (el: HTMLElement) => {
+    const top = el.getBoundingClientRect().top;
+    let id: string | null = null;
+    for (const a of Array.from(el.querySelectorAll<HTMLElement>(".prompt-anchor"))) {
+      if (a.getBoundingClientRect().top - top < -1) id = a.id.slice(3);
+      else break;
+    }
+    if (id !== stuckID) setStuckID(id);
+  };
   const hits = find ? findHits(s, find.query) : [];
   const current = hits.length ? hits[Math.min(find!.idx, hits.length - 1)] : null;
   const target = jump ?? current;
@@ -531,6 +671,7 @@ function Transcript({
       onScroll={(e) => {
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        updateStuck(el);
       }}
     >
       <div class="column">
@@ -553,7 +694,7 @@ function Transcript({
         return (
           <Fragment key={it.id}>
             <div id={`it-${it.id}`} class="prompt-anchor" />
-            <div class={`${cls} prompt-sticky`}>
+            <div class={`${cls} prompt-sticky ${it.id === stuckID ? "stuck" : ""}`}>
               <UserPrompt
                 text={it.text}
                 onJump={() => {
@@ -1195,8 +1336,7 @@ function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () 
               title="Model"
               value={model ? `${model.providerID}/${model.id}` : ""}
               groups={groupModels(st).map(([provider, models]) => ({
-                label: provider === "opencode" ? "opencode hosted · leaves your network" : provider,
-                warn: provider === "opencode",
+                label: provider === "opencode" ? "OpenCode" : provider,
                 items: models.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name })),
               }))}
               onPick={(v) => {

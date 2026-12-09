@@ -21,7 +21,7 @@ export const BUILTIN_COMMANDS: Builtin[] = [
   { name: "cd", description: "Change working directory", args: true, run: "host" },
   { name: "clear", description: "Clear session", run: "ui" },
   { name: "compact", description: "Compact session", run: "host" },
-  { name: "connect", description: "Connect an integration", aliases: ["login", "auth"], run: "host" },
+  { name: "connect", description: "Connect a model provider (API key or login)", aliases: ["login", "auth"], run: "host" },
   { name: "copy", description: "Copy last assistant message", run: "host" },
   { name: "debug", description: "View debug info", run: "host" },
   { name: "diff", description: "Open diff viewer", run: "host" },
