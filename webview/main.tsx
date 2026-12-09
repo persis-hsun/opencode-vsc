@@ -134,7 +134,6 @@ function App() {
         setHistoryOpen={setHistory}
         onPick={pickSession}
         onNew={() => pickSession()}
-        onAgents={() => push({ kind: "agents" })}
       />
       {st.error && (
         <div class="column">
@@ -147,8 +146,8 @@ function App() {
           <Transcript s={st.active} find={find} jump={jump} onJumped={() => setJump(null)} onOpenAgent={openAgent} />
         </AgentCtx.Provider>
       ) : <Welcome st={st} onPick={pickSession} />}
-      {st.active && st.ownership.state !== "owner" && <OwnershipBanner st={st} />}
-      <Composer st={st} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
+      {st.active && (st.ownership.state === "other" || st.ownership.state === "none") && <OwnershipBanner st={st} />}
+      <Composer st={st} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
       {page.kind === "agents" && st.agentTree && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} />}
     </div>
@@ -161,21 +160,18 @@ function TopBar({
   setHistoryOpen,
   onPick,
   onNew,
-  onAgents,
 }: {
   st: State;
   historyOpen: boolean;
   setHistoryOpen: (o: boolean) => void;
   onPick: (id?: string) => void;
   onNew: () => void;
-  onAgents: () => void;
 }) {
   return (
     <div class="topbar">
       <div class="column tb-row">
       {!st.connected && <span class="dot bad" title="Not connected to opencode" />}
       <EditableTitle st={st} />
-      <AgentsButton tree={st.agentTree} onClick={onAgents} />
       <HistoryDropdown st={st} open={historyOpen} setOpen={setHistoryOpen} onPick={onPick} />
       <button class="icon-btn" onClick={onNew} title="New conversation" aria-label="New conversation">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
@@ -294,8 +290,12 @@ function HistoryDropdown({ st, open, setOpen, onPick }: { st: State; open: boole
   };
   return (
     <div class="hist-dd" ref={ref}>
-      <button class={`ghost ${open ? "on" : ""}`} onClick={() => setOpen(!open)} title="Past conversations">
-        History <span class="chev">▾</span>
+      <button class={`icon-btn ${open ? "on" : ""}`} onClick={() => setOpen(!open)} title="Past conversations" aria-label="Past conversations">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" />
+          <path d="M2.5 2.5v2.5H5" />
+          <path d="M8 5v3.2l2.2 1.3" />
+        </svg>
       </button>
       {open && (
         <div class="hist-menu">
@@ -1194,33 +1194,108 @@ function onMarkdownClick(e: MouseEvent) {
   if (m) send({ type: "openFile", path: m[1], line: m[2] || m[3] ? Number(m[2] || m[3]) : undefined });
 }
 
+/** Rough token estimate for transcript text (~4 characters per token). */
+const estTokens = (v: unknown) => {
+  if (v == null) return 0;
+  const str = typeof v === "string" ? v : JSON.stringify(v);
+  return Math.ceil((str?.length ?? 0) / 4);
+};
+
 /**
- * Session token totals. opencode's `input` excludes cache hits, so total input = input + cache read
- * + cache write; the percentage is the share of input served from the provider's prefix cache.
+ * Context counter: how full the model's context window is, from the last finished step's usage
+ * (exact). Hovering shows an estimated split by what's in the transcript; whatever the transcript
+ * can't account for is the system prompt, tool definitions and instructions. Session totals
+ * (input, cache hit rate, output) are kept in the popover.
  */
-function TokenLine({ t }: { t: NonNullable<SessionView["tokens"]> }) {
-  const read = t.cache?.read ?? 0;
-  const write = t.cache?.write ?? 0;
-  const totalIn = t.input + read + write;
-  const pct = totalIn ? Math.round((read / totalIn) * 100) : 0;
+function ContextLine({ view, limit }: { view: SessionView; limit?: number }) {
+  const used = view.context;
+  const t = view.tokens;
+  if (!used && !t) return null;
+
+  const parts: [string, number][] = [
+    ["Your prompts", 0],
+    ["Assistant replies", 0],
+    ["Thinking", 0],
+    ["Tool calls", 0],
+    ["Tool results", 0],
+    ["Subagent reports", 0],
+  ];
+  for (const it of view.items.slice(view.compactedAt ?? 0)) {
+    if (it.kind === "user") parts[0][1] += estTokens(it.text);
+    else if (it.kind === "text") parts[1][1] += estTokens(it.text);
+    else if (it.kind === "reasoning") parts[2][1] += estTokens(it.text);
+    else if (it.kind === "tool") {
+      parts[3][1] += estTokens(it.input);
+      parts[4][1] += estTokens(it.output) + estTokens(it.error);
+    } else if (it.kind === "subagentResult") parts[5][1] += estTokens(it.text);
+  }
+  const counted = parts.reduce((a, [, n]) => a + n, 0);
+  const rows = parts.filter(([, n]) => n > 0);
+  if (used && used > counted) rows.unshift(["System prompt & tools", used - counted]);
+  const scale = used && counted > used ? used / counted : 1; // estimates can overshoot (e.g. thinking not resent)
+
+  const pct = used && limit ? Math.min(100, Math.round((used / limit) * 100)) : undefined;
+  const level = pct == null ? "" : pct >= 90 ? "crit" : pct >= 70 ? "warn" : "";
+  const read = t?.cache?.read ?? 0;
+  const write = t?.cache?.write ?? 0;
+  const totalIn = (t?.input ?? 0) + read + write;
+
   return (
-    <div
-      class="muted small tokens"
-      title={`Input: ${totalIn.toLocaleString()} tokens (${t.input.toLocaleString()} fresh, ${read.toLocaleString()} from cache${write ? `, ${write.toLocaleString()} written to cache` : ""})\nOutput: ${t.output.toLocaleString()} tokens${t.reasoning ? ` (${t.reasoning.toLocaleString()} reasoning)` : ""}`}
-    >
-      {fmt(totalIn)} in · {pct}% cached · {fmt(t.output)} out
+    <div class="small tokens ctx" tabIndex={0}>
+      {used ? (
+        <span class={`ctx-label muted ${level}`}>
+          {pct != null && <span class="ctx-meter"><span style={{ width: `${pct}%` }} /></span>}
+          {fmt(used)}
+          {limit ? ` / ${fmt(limit)}` : ""} context{pct != null ? ` (${pct}%)` : ""}
+        </span>
+      ) : (
+        <span class="ctx-label muted">context: after next reply</span>
+      )}
+      <div class="ctx-pop" role="tooltip">
+        <div class="ctx-title">
+          Context {used ? `${used.toLocaleString()} tokens` : "unknown"}
+          {limit ? ` of ${limit.toLocaleString()}` : ""}
+        </div>
+        {used ? (
+          <table>
+            {rows.map(([label, n]) => (
+              <tr>
+                <td>{label}</td>
+                <td class="num">≈{fmt(Math.round(n * (label.startsWith("System") ? 1 : scale)))}</td>
+                <td class="bar"><span style={{ width: `${Math.min(100, (n * (label.startsWith("System") ? 1 : scale) * 100) / used)}%` }} /></td>
+              </tr>
+            ))}
+            {limit && (
+              <tr class="free">
+                <td>Free</td>
+                <td class="num">{fmt(Math.max(0, limit - used))}</td>
+                <td />
+              </tr>
+            )}
+          </table>
+        ) : (
+          <div>Measured after the next reply{view.compactedAt != null ? " (context was just compacted)" : ""}.</div>
+        )}
+        {t && (
+          <div class="ctx-session">
+            Session total: {fmt(totalIn)} in ({totalIn ? Math.round((read / totalIn) * 100) : 0}% cached) · {fmt(t.output)} out
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
-function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
+function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAgents: () => void; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
   const [text, setText] = useState<string>(vscode.getState()?.draft ?? "");
   const [menuSel, setMenuSel] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [openDD, setOpenDD] = useState<"model" | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const busy = st.active?.busy;
-  const readOnly = !!st.active && st.ownership.state !== "owner";
+  // "checking" (tab still claiming the session) blocks sending but shouldn't look read-only.
+  const checking = !!st.active && st.ownership.state === "checking";
+  const readOnly = !!st.active && st.ownership.state !== "owner" && !checking;
   const model = st.active?.model ?? st.defaultModel;
   useEffect(() => ta.current?.focus(), [st.active?.id]);
 
@@ -1325,7 +1400,7 @@ function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () 
     const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(t);
     const cmd = m && st.commands.find((c) => c.name === m[1] || c.aliases?.includes(m[1]));
     if (cmd) return runCommand(cmd, m![2] ?? "");
-    if (readOnly) return; // the banner explains; slash commands above still work
+    if (readOnly || checking) return; // the banner explains; slash commands above still work
     send({ type: "send", text: t });
     setDraft("");
   };
@@ -1435,13 +1510,19 @@ function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () 
                 ■
               </button>
             ) : (
-              <button class="send" disabled={!text.trim() || (readOnly && !text.trim().startsWith("/"))} onClick={submit} title="Send (Enter)">
+              <button class="send" disabled={!text.trim() || ((readOnly || checking) && !text.trim().startsWith("/"))} onClick={submit} title="Send (Enter)">
                 ↑
               </button>
             )}
           </div>
         </div>
-        {st.active?.tokens && <TokenLine t={st.active.tokens} />}
+        {st.active && (
+          <div class="composer-foot">
+            <AgentsButton tree={st.agentTree} onClick={onAgents} />
+            <span class="spacer" />
+            <ContextLine view={st.active} limit={contextLimit(st, model)} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1622,6 +1703,9 @@ function groupModels(st: State): [string, State["models"]][] {
   for (const m of st.models) by.set(m.providerID, [...(by.get(m.providerID) ?? []), m]);
   return [...by.entries()].sort(([a], [b]) => (a === "opencode" ? 1 : b === "opencode" ? -1 : a.localeCompare(b)));
 }
+
+const contextLimit = (st: State, m?: { providerID: string; id: string }) =>
+  m ? st.models.find((x) => x.providerID === m.providerID && x.id === m.id)?.context : undefined;
 
 const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 

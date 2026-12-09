@@ -10,6 +10,10 @@ interface SessionState {
   items: Item[];
   index: Map<string, number>; // item id -> position
   loaded: boolean;
+  /** Tokens the model saw on the last finished step (prompt incl. cache + its output), i.e. the live context size. */
+  context?: number;
+  /** Item count when the context was last compacted; the breakdown only counts items after it. */
+  compactedAt?: number;
 }
 
 export class SessionStore {
@@ -60,6 +64,8 @@ export class SessionStore {
       model: s.info.model,
       busy: s.busy,
       tokens: s.info.tokens as any,
+      context: s.context,
+      compactedAt: s.compactedAt,
       items: visibleItems(s),
       children: this.children(id),
     };
@@ -74,6 +80,7 @@ export class SessionStore {
     s.info = { ...s.info, ...info };
     const local = s.items.filter((i) => i.id.startsWith("local:"));
     s.items = [];
+    s.compactedAt = undefined;
     s.index.clear();
     for (const m of msgs) this.applyHistory(s, m);
     for (const l of local) this.push(s, l);
@@ -133,6 +140,7 @@ export class SessionStore {
     if (s.loaded) return;
     const msgs = await c.messages(id);
     s.items = [];
+    s.compactedAt = undefined;
     s.index.clear();
     for (const m of msgs) this.applyHistory(s, m);
     await this.loadPending(s);
@@ -144,6 +152,8 @@ export class SessionStore {
     if (m.type === "user") {
       this.push(s, { kind: "user", id: m.id, text: m.text ?? "", time: m.time?.created ?? 0 });
     } else if (m.type === "assistant") {
+      const ctx = contextOf(m.tokens);
+      if (ctx) s.context = ctx;
       let ord = 0;
       for (const part of m.content ?? []) {
         if (part.type === "text") this.push(s, { kind: "text", id: `${m.id}:t:${ord++}`, text: part.text, streaming: false });
@@ -287,6 +297,11 @@ export class SessionStore {
         s.busy = false;
         this.push(s, { kind: "notice", id: e.id ?? `fail:${Date.now()}`, level: "error", text: errText(d.error) });
         break;
+      case "session.step.ended": {
+        const ctx = contextOf(d.tokens);
+        if (ctx) s.context = ctx;
+        break;
+      }
       case "session.step.failed":
         this.push(s, { kind: "notice", id: `${d.assistantMessageID}:err`, level: "error", text: errText(d.error) });
         break;
@@ -349,6 +364,8 @@ export class SessionStore {
         break;
       }
       case "session.compaction.ended":
+        s.context = undefined; // unknown until the next step reports
+        s.compactedAt = s.items.length;
         this.push(s, { kind: "notice", id: e.id ?? `compact:${Date.now()}`, level: "info", text: "Context compacted." });
         break;
       case "session.synthetic":
@@ -462,4 +479,11 @@ function errText(e: any): string {
   if (!e) return "Unknown error";
   if (typeof e === "string") return e;
   return e.message ?? e.data?.message ?? e._tag ?? JSON.stringify(e);
+}
+
+/** Context size implied by one step's usage: everything sent (fresh + cached) plus what it wrote back. */
+function contextOf(t: any): number | undefined {
+  if (!t) return;
+  const n = (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0) + (t.output ?? 0);
+  return n > 0 ? n : undefined;
 }

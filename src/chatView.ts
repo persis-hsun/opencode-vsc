@@ -101,7 +101,7 @@ export class ChatPanels implements vscode.Disposable {
     this.commands = mergeCommands(serverCmds);
     this.models = models
       .filter((m) => m.enabled !== false && (m.type ?? "chat") === "chat" && !/embed|bge-|rerank/i.test(`${m.id} ${m.modelID ?? ""}`))
-      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id) }));
+      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: m.limit?.context || undefined }));
     this.agents = agents.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name ?? a.id, mode: a.mode, description: a.description }));
     this.defaultModel = def ? { providerID: def.providerID, id: def.id } : undefined;
     this.scheduleAll(0);
@@ -300,7 +300,9 @@ export class ChatPanel {
     const h = this.host;
     const v = h.store.get(id);
     const wt = h.worktrees.list().find((a) => a.sessionID === id);
-    const kids = depth < 8 ? h.store.children(id).sort((a, b) => a.updated - b.updated) : [];
+    // Spawn order (creation time), so nodes keep their place while they run.
+    const created = (sid: string) => h.store.get(sid)?.info.time.created ?? 0;
+    const kids = depth < 8 ? h.store.children(id).sort((a, b) => created(a.id) - created(b.id) || a.id.localeCompare(b.id)) : [];
     return {
       id,
       title: v?.info.title ?? wt?.name ?? "Untitled",
@@ -318,12 +320,20 @@ export class ChatPanel {
     if (this.sessionID && this.sessionID !== id) await this.releaseOwnership();
     this.sessionID = id;
     this.viewID = undefined;
-    this.ownership = { state: "none" };
+    // "checking" until the claim below settles, so the ownership banner doesn't flash on open.
+    this.ownership = { state: id ? "checking" : "none" };
     this.lastSeenUpdated = undefined;
     this.schedule(0);
     if (!id) return;
-    await this.host.store.ensureLoaded(id);
-    await this.acquire(id);
+    try {
+      await this.host.store.ensureLoaded(id);
+      await this.acquire(id);
+    } finally {
+      if (this.sessionID === id && this.ownership.state === "checking") {
+        this.ownership = { state: "none" };
+        this.schedule(0);
+      }
+    }
     await this.host.store.loadDescendants(id).catch(() => undefined);
     this.schedule(0);
   }
@@ -382,11 +392,11 @@ export class ChatPanel {
   private async poll() {
     const c = this.host.client();
     const sid = this.sessionID;
-    if (!c || !sid || this.polling || !this.panel.visible && this.ownership.state !== "owner") return;
+    if (!c || !sid || this.polling || this.ownership.state === "checking" || (!this.panel.visible && this.ownership.state !== "owner")) return;
     this.polling = true;
     try {
       const info = await c.getSession(sid);
-      if (sid !== this.sessionID) return;
+      if (sid !== this.sessionID || (this.ownership.state as Ownership["state"]) === "checking" /* may change during the await */) return;
       const owner = ownerOf(info.metadata);
       const before = JSON.stringify(this.ownership);
       if (this.ownership.state === "owner" && owner?.token !== this.token && Date.now() - this.lastOwnWrite > 1500) {

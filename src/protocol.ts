@@ -89,6 +89,10 @@ export interface SessionView {
   model?: { providerID: string; id: string; variant?: string };
   busy: boolean;
   tokens?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } };
+  /** Current context size in tokens (from the last finished step). */
+  context?: number;
+  /** Index into items where the last compaction happened. */
+  compactedAt?: number;
   items: Item[];
   children: SessionSummary[];
 }
@@ -112,11 +116,16 @@ export interface ModelOption {
   id: string;
   name: string;
   variants: string[];
+  /** Context window in tokens, when the catalog knows it. */
+  context?: number;
 }
 
 export interface Ownership {
-  /** owner: this tab drives the session. other: another endpoint does (read-only here). */
-  state: "owner" | "other" | "none";
+  /**
+   * owner: this tab drives the session. other: another endpoint does (read-only here).
+   * none: nobody does. checking: the tab is still loading/claiming the session (no banner).
+   */
+  state: "owner" | "other" | "none" | "checking";
   ownerLabel?: string;
   /** Why the state changed, e.g. "Taken over by …". */
   note?: string;

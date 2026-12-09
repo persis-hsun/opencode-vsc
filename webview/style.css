@@ -339,7 +339,7 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 /* New-conversation button: a plain + in a box */
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; flex: none;
   background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); border-radius: 4px; cursor: pointer; opacity: 0.85; }
-.icon-btn:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); border-color: var(--vscode-focusBorder); }
+.icon-btn:hover, .icon-btn.on { opacity: 1; background: var(--vscode-toolbar-hoverBackground); border-color: var(--vscode-focusBorder); }
 
 /* Modal window (subagent tree) */
 .modal-backdrop { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
@@ -356,28 +356,33 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .modal-foot { display: flex; gap: 16px; align-items: center; padding: 7px 14px; border-top: 1px solid var(--vscode-panel-border); }
 .modal-foot span { display: inline-flex; align-items: center; gap: 5px; }
 
-/* Tree diagram: top-down org chart with connector lines drawn by borders */
-.otree { --line: var(--vscode-tree-indentGuidesStroke, var(--vscode-panel-border)); --gap: 22px; display: flex; justify-content: center; min-width: max-content; }
-.otree ul { display: flex; justify-content: center; position: relative; margin: 0; padding: var(--gap) 0 0; list-style: none; }
-.otree > ul { padding-top: 0; }
-.otree li { position: relative; display: flex; flex-direction: column; align-items: center; padding: var(--gap) 8px 0; }
-.otree > ul > li { padding-top: 0; }
-/* horizontal rail to siblings + elbow down into each child */
-.otree li::before, .otree li::after { content: ""; position: absolute; top: 0; width: 50%; height: var(--gap); border-top: 1px solid var(--line); }
-.otree li::before { right: 50%; }
-.otree li::after { left: 50%; border-left: 1px solid var(--line); }
-.otree li:first-child::before, .otree li:last-child::after { border-top: none; }
-.otree li:last-child::before { border-right: 1px solid var(--line); border-top-right-radius: 6px; }
-.otree li:first-child::after { border-top-left-radius: 6px; }
+/* Tree diagram: left-to-right. Parent on the left, its children in a column to the right;
+   within a column the first-spawned child is at the bottom (column-reverse), the newest on top.
+   DOM :first-child = visual bottom, :last-child = visual top. Connectors are drawn by borders:
+   each child's ::before is the upper half of the rail, ::after the lower half plus the stub into the node. */
+.otree { --line: var(--vscode-tree-indentGuidesStroke, var(--vscode-panel-border)); --on: var(--vscode-testing-iconPassed, #3fb950); --gap: 22px;
+  display: flex; justify-content: center; align-items: center; min-width: max-content; min-height: max-content; }
+.otree ul { display: flex; flex-direction: column-reverse; justify-content: center; position: relative; margin: 0; padding: 0 0 0 var(--gap); list-style: none; }
+.otree > ul { padding-left: 0; }
+.otree li { position: relative; display: flex; flex-direction: row; align-items: center; padding: 5px 0 5px var(--gap); }
+.otree > ul > li { padding-left: 0; }
+.otree li::before, .otree li::after { content: ""; position: absolute; left: 0; width: var(--gap); border-left: 1px solid var(--line); }
+.otree li::before { top: 0; height: 50%; }
+.otree li::after { top: 50%; height: 50%; border-top: 1px solid var(--line); }
+/* visual top (newest): rail starts here */
+.otree li:last-child::before { display: none; }
+.otree li:last-child::after { border-top-left-radius: 6px; }
+/* visual bottom (first spawned): rail ends here */
+.otree li:first-child::after { border-left: none; border-top: none; }
+.otree li:first-child::before { border-bottom: 1px solid var(--line); border-bottom-left-radius: 6px; }
 .otree li:only-child::before { display: none; }
-.otree li:only-child::after { border-top: none; border-radius: 0; }
+.otree li:only-child::after { border-left: none; border-top: 1px solid var(--line); border-radius: 0; }
 .otree > ul > li::before, .otree > ul > li::after { display: none; }
-/* stem from a parent (or its toggle) down to the rail */
-.otree ul ul::before { content: ""; position: absolute; top: 0; left: 50%; height: var(--gap); border-left: 1px solid var(--line); }
-/* working branches light up */
-.otree li.busy::after { border-left-color: var(--vscode-testing-iconPassed, #3fb950); }
-.otree li.busy:last-child::before { border-right-color: var(--vscode-testing-iconPassed, #3fb950); }
-.otree li.busy:only-child::after { border-left-color: var(--vscode-testing-iconPassed, #3fb950); }
+/* stem from a parent (or its toggle) right to the rail */
+.otree ul ul::before { content: ""; position: absolute; left: 0; top: 50%; width: var(--gap); border-top: 1px solid var(--line); }
+/* working branches light up (their stub) */
+.otree li.busy::after { border-top-color: var(--on); }
+.otree li.busy:first-child:not(:only-child)::before { border-bottom-color: var(--on); }
 
 .onode { width: 210px; box-sizing: border-box; padding: 8px 10px; cursor: pointer; text-align: left;
   background: var(--vscode-editor-background); border: 1px solid var(--vscode-panel-border); border-radius: 6px;
@@ -391,7 +396,39 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .onode-meta { display: flex; flex-wrap: wrap; gap: 4px; margin: 5px 0 0 15px; }
 .onode-meta:empty { display: none; }
 .onode-state { font-size: 0.82em; margin: 4px 0 0 15px; }
-.onode-toggle { position: relative; z-index: 1; margin-top: -1px; min-width: 22px; height: 16px; padding: 0 5px; font-size: 10px; line-height: 14px;
+.onode-toggle { position: relative; z-index: 1; margin-left: -1px; flex: none; min-width: 22px; height: 16px; padding: 0 5px; font-size: 10px; line-height: 14px;
   color: var(--vscode-descriptionForeground); background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-panel-border); border-radius: 8px; cursor: pointer; }
 .onode-toggle:hover { color: var(--vscode-foreground); border-color: var(--vscode-focusBorder); }
-.otree li > .onode-toggle + ul { padding-top: var(--gap); }
+.otree li > .onode-toggle + ul { padding-left: var(--gap); }
+
+/* ---- context counter -------------------------------------------------------- */
+.ctx { position: relative; display: flex; justify-content: flex-end; cursor: default; outline: none; }
+.ctx-label { display: inline-flex; align-items: center; gap: 6px; }
+.ctx-label { font-size: 1em; }
+.ctx-label.warn, .ctx-label.crit { opacity: 1; }
+.ctx-label.warn { color: var(--vscode-editorWarning-foreground); }
+.ctx-label.crit { color: var(--vscode-editorError-foreground); }
+.ctx-meter { width: 40px; height: 4px; border-radius: 2px; background: var(--vscode-widget-border, rgba(128,128,128,.35)); overflow: hidden; }
+.ctx-meter > span { display: block; height: 100%; background: currentColor; }
+.ctx-pop {
+  display: none; position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 30;
+  width: 340px; padding: 8px 10px; text-align: left; white-space: normal;
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border));
+  border-radius: 4px; box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+.ctx:hover .ctx-pop, .ctx:focus-within .ctx-pop { display: block; }
+.ctx-title { font-weight: 600; margin-bottom: 6px; }
+.ctx-pop table { width: 100%; border-collapse: collapse; }
+.ctx-pop td { padding: 1px 0; white-space: nowrap; }
+.ctx-pop td.num { text-align: right; padding: 0 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ctx-pop td.bar { width: 80px; }
+.ctx-pop td.bar > span { display: block; height: 6px; border-radius: 3px; background: var(--vscode-progressBar-background, var(--vscode-focusBorder, #3794ff)); min-width: 1px; }
+.ctx-pop tr.free td { color: var(--vscode-descriptionForeground); }
+.ctx-session { margin-top: 6px; color: var(--vscode-descriptionForeground); font-size: 0.92em; }
+/* Row under the input box: subagent pill on the left, context counter on the right. */
+.composer-foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 20px; }
+.composer-foot .spacer { flex: 1; }
+.composer-foot .tokens { margin-top: 0; }
+.composer-foot .agents-btn { font-size: 11px; padding: 1px 8px !important; line-height: 16px; }
