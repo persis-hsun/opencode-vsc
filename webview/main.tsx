@@ -12,6 +12,33 @@ const saveState = (patch: Record<string, unknown>) => vscode.setState({ ...(vsco
 
 type State = Extract<HostToWebview, { type: "state" }>;
 
+/** Copy text from the webview; falls back to execCommand when the async clipboard API is unavailable. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+// Ctrl/Cmd+C on selected transcript text. VS Code normally forwards copy into webviews, but that
+// doesn't reliably reach this view, so copy the selection ourselves (inputs keep native behaviour).
+window.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "c" || e.shiftKey || e.altKey) return;
+  if ((e.target as HTMLElement)?.closest?.("input, textarea")) return;
+  const text = window.getSelection()?.toString() ?? "";
+  if (text) void copyText(text);
+});
+
 function App() {
   const [st, setSt] = useState<State | null>(null);
   const [history, setHistory] = useState(false);
@@ -162,46 +189,49 @@ function TopBar({
 
 /** Session title in the top bar; click to rename (Enter saves, Esc cancels). */
 function EditableTitle({ st }: { st: State }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
   const title = st.active ? st.active.title : "New conversation";
   const canEdit = !!st.active && st.ownership.state === "owner";
+  const [draft, setDraft] = useState(title);
+  const [focused, setFocused] = useState(false);
+  // Follow renames from elsewhere (e.g. opencode's generated title) unless the user is typing.
+  useEffect(() => {
+    if (!focused) setDraft(title);
+  }, [title, focused]);
+  if (!canEdit)
+    return (
+      <span class="tb-title" title={st.active?.directory}>
+        {st.active?.parentID && <span class="pill">subagent</span>}
+        {title}
+      </span>
+    );
   const commit = () => {
     const t = draft.trim();
-    setEditing(false);
     if (t && t !== title) send({ type: "rename", title: t });
+    else setDraft(title);
   };
-  if (editing)
-    return (
-      <input
-        class="tb-title-input"
-        value={draft}
-        autoFocus
-        onFocus={(e) => (e.target as HTMLInputElement).select()}
-        onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            setEditing(false);
-          }
-        }}
-        onBlur={commit}
-      />
-    );
+  // A real input styled as text: hover shows the edit box, a single click puts the caret where you clicked.
   return (
-    <span
-      class={`tb-title ${canEdit ? "editable" : ""}`}
-      title={canEdit ? `${st.active?.directory ?? ""}\nClick to rename` : st.active?.directory}
-      onClick={() => {
-        if (!canEdit) return;
-        setDraft(title);
-        setEditing(true);
+    <input
+      class="tb-title-input"
+      value={draft}
+      spellcheck={false}
+      title={`${st.active?.directory ?? ""}\nClick to rename · Enter to save · Esc to cancel`}
+      onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
       }}
-    >
-      {st.active?.parentID && <span class="pill">subagent</span>}
-      {title}
-    </span>
+      onKeyDown={(e) => {
+        const el = e.target as HTMLInputElement;
+        if (e.key === "Enter") el.blur();
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          setDraft(title);
+          requestAnimationFrame(() => el.blur());
+        }
+      }}
+    />
   );
 }
 
@@ -717,6 +747,8 @@ function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  const down = useRef<{ x: number; y: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -727,13 +759,47 @@ function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
     return () => ro.disconnect();
   }, [text, expanded]);
   return (
-    <div class={`msg user prompt ${expanded ? "expanded" : "clamped"} ${overflows && !expanded ? "has-more" : ""}`} onClick={onJump} title="Go to this prompt">
+    <div
+      class={`msg user prompt ${expanded ? "expanded" : "clamped"} ${overflows && !expanded ? "has-more" : ""}`}
+      onMouseDown={(e) => (down.current = { x: e.clientX, y: e.clientY })}
+      onClick={(e) => {
+        // Selecting text (drag, double/triple-click) must not jump: only a plain click does.
+        const d = down.current;
+        const dragged = d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4;
+        const sel = window.getSelection();
+        const selecting = sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode);
+        if (timer.current) clearTimeout(timer.current);
+        if (dragged || selecting || e.detail > 1) return;
+        // Wait out a possible double-click (word select) before jumping.
+        timer.current = setTimeout(() => {
+          const s2 = window.getSelection();
+          if (s2 && !s2.isCollapsed) return;
+          onJump();
+        }, 250);
+      }}
+      title="Click to go to this prompt · drag to select text"
+    >
       <div class="prompt-text" ref={ref}>
         {text}
       </div>
+      <div class="prompt-actions">
+      <button
+        class="prompt-btn"
+        title="Copy prompt"
+        onClick={(e) => {
+          e.stopPropagation();
+          const b = e.currentTarget;
+          void copyText(text).then((ok) => {
+            b.textContent = ok ? "Copied" : "Copy failed";
+            setTimeout(() => (b.textContent = "Copy"), 1200);
+          });
+        }}
+      >
+        Copy
+      </button>
       {overflows && (
         <button
-          class="prompt-expand"
+          class="prompt-btn"
           onClick={(e) => {
             e.stopPropagation();
             setExpanded(!expanded);
@@ -742,6 +808,7 @@ function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
           {expanded ? "Collapse" : "Expand"}
         </button>
       )}
+      </div>
     </div>
   );
 }
@@ -1111,7 +1178,7 @@ function onMarkdownClick(e: MouseEvent) {
   if (copy) {
     e.preventDefault();
     const code = copy.closest("pre")?.querySelector("code")?.textContent ?? "";
-    void navigator.clipboard.writeText(code).then(() => {
+    void copyText(code).then(() => {
       copy.textContent = "Copied";
       setTimeout(() => (copy.textContent = "Copy"), 1200);
     });
@@ -1125,6 +1192,25 @@ function onMarkdownClick(e: MouseEvent) {
   if (!href || href.startsWith("#")) return;
   const m = /^(?:file:\/\/)?(.+?)(?:#L(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$/.exec(decodeURI(href));
   if (m) send({ type: "openFile", path: m[1], line: m[2] || m[3] ? Number(m[2] || m[3]) : undefined });
+}
+
+/**
+ * Session token totals. opencode's `input` excludes cache hits, so total input = input + cache read
+ * + cache write; the percentage is the share of input served from the provider's prefix cache.
+ */
+function TokenLine({ t }: { t: NonNullable<SessionView["tokens"]> }) {
+  const read = t.cache?.read ?? 0;
+  const write = t.cache?.write ?? 0;
+  const totalIn = t.input + read + write;
+  const pct = totalIn ? Math.round((read / totalIn) * 100) : 0;
+  return (
+    <div
+      class="muted small tokens"
+      title={`Input: ${totalIn.toLocaleString()} tokens (${t.input.toLocaleString()} fresh, ${read.toLocaleString()} from cache${write ? `, ${write.toLocaleString()} written to cache` : ""})\nOutput: ${t.output.toLocaleString()} tokens${t.reasoning ? ` (${t.reasoning.toLocaleString()} reasoning)` : ""}`}
+    >
+      {fmt(totalIn)} in · {pct}% cached · {fmt(t.output)} out
+    </div>
+  );
 }
 
 function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
@@ -1355,11 +1441,7 @@ function Composer({ st, onHistory, onHelp, onFind }: { st: State; onHistory: () 
             )}
           </div>
         </div>
-        {st.active?.tokens && (
-          <div class="muted small tokens">
-            {fmt(st.active.tokens.input)} in · {fmt(st.active.tokens.output)} out · {fmt(st.active.tokens.cache.read)} cached
-          </div>
-        )}
+        {st.active?.tokens && <TokenLine t={st.active.tokens} />}
       </div>
     </div>
   );

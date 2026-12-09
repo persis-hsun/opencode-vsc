@@ -1,6 +1,6 @@
 {
   "name": "opencode-vsc",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Claude Code-style VS Code / VSCodium UI for a local opencode server (self-hosted models, subagents, worktrees).",
   "main": "./dist/extension.js",
   "scripts": {

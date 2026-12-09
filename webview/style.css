@@ -293,9 +293,9 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .sa-result-body { padding: 4px 14px 10px; border-top: 1px solid var(--vscode-panel-border); max-height: 480px; overflow-y: auto; }
 
 /* Editable title */
-.tb-title.editable { cursor: text; border-radius: 3px; padding: 1px 4px; margin-left: -4px; }
-.tb-title.editable:hover { background: var(--vscode-toolbar-hoverBackground); }
-.tb-title-input { flex: 1; min-width: 0; font: inherit; font-weight: 600; padding: 1px 4px; margin-left: -4px; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-focusBorder); border-radius: 3px; outline: none; }
+.tb-title-input { flex: 1; min-width: 0; font: inherit; font-weight: 600; padding: 1px 4px; margin-left: -5px; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 3px; outline: none; text-overflow: ellipsis; cursor: text; }
+.tb-title-input:hover { color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-input-border, var(--vscode-panel-border)); }
+.tb-title-input:focus { color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-focusBorder); }
 
 /* Prompts: sticky while you read their answer, clamped when long */
 .prompt-anchor { height: 0; margin-bottom: -10px; } /* cancel the column gap so layout is unchanged */
@@ -306,13 +306,15 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .prompt-sticky.stuck .msg.user { box-shadow: 0 6px 14px -4px var(--vscode-widget-shadow, rgba(0,0,0,0.45)); border-color: var(--vscode-focusBorder); }
 .prompt-sticky.stuck::after { content: ""; position: absolute; left: -2.5%; right: -2.5%; top: 100%; height: 22px; background: linear-gradient(to bottom, var(--vscode-editor-background), transparent); pointer-events: none; }
 .prompt { position: relative; cursor: pointer; }
+.prompt .prompt-text { cursor: text; user-select: text; }
 .prompt:hover { border-color: var(--vscode-focusBorder); }
 .prompt.clamped .prompt-text { max-height: 4.5em; overflow: hidden; }
 .prompt.clamped.has-more .prompt-text { -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
 .prompt.expanded .prompt-text { max-height: 40vh; overflow-y: auto; }
-.prompt-expand { position: absolute; right: 6px; bottom: 4px; font-size: 11px; padding: 1px 8px; border-radius: 3px; border: 1px solid var(--vscode-panel-border); background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.prompt:hover .prompt-expand, .prompt.expanded .prompt-expand { opacity: 1; }
-.prompt-expand:hover { background: var(--vscode-toolbar-hoverBackground); }
+.prompt-actions { position: absolute; right: 6px; bottom: 4px; display: flex; gap: 4px; opacity: 0; transition: opacity 0.12s; }
+.prompt:hover .prompt-actions, .prompt.expanded .prompt-actions { opacity: 1; }
+.prompt-btn { font-size: 11px; padding: 1px 8px; border-radius: 3px; border: 1px solid var(--vscode-panel-border); background: var(--vscode-editorWidget-background); color: var(--vscode-foreground); cursor: pointer; }
+.prompt-btn:hover { background: var(--vscode-toolbar-hoverBackground); }
 
 /* History dropdown */
 .hist-dd { position: relative; }
