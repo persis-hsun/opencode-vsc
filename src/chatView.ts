@@ -3,7 +3,7 @@ import * as crypto from "crypto";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import type { OpencodeClient } from "./client";
+import type { ModelRef, OpencodeClient } from "./client";
 import type { AgentOption, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
 import { claim, ownerOf, release } from "./ownership";
 import type { AgentNode, Ownership } from "./protocol";
@@ -159,6 +159,8 @@ export class ChatPanel {
   readonly token: string;
   ownership: Ownership = { state: "none" };
   private pendingAgent?: string;
+  /** Model picked before the tab has a session; applied when the first message creates it. */
+  private pendingModel?: ModelRef;
   /** Subagent session shown in this tab (read-only view; ownership stays with sessionID). */
   private viewID?: string;
   private poller: NodeJS.Timeout;
@@ -243,7 +245,7 @@ export class ChatPanel {
       active,
       models: h.models,
       agents: h.agents,
-      defaultModel: h.defaultModel,
+      defaultModel: this.sessionID ? h.defaultModel : this.newSessionModel(),
       commands: h.commands,
       ownership: this.sessionID ? this.ownership : { state: "owner" },
       pendingAgent: this.pendingAgent,
@@ -440,6 +442,11 @@ export class ChatPanel {
     return i > 0 ? { providerID: m.slice(0, i), id: m.slice(i + 1) } : undefined;
   }
 
+  /** What a new session in this tab will use: the tab's pick, then the setting, then opencode's default. */
+  private newSessionModel(): ModelRef | undefined {
+    return this.pendingModel ?? this.configuredModel() ?? this.host.defaultModel;
+  }
+
   private async onMessage(m: WebviewToHost) {
     const h = this.host;
     const c = h.client();
@@ -480,7 +487,7 @@ export class ChatPanel {
           client: c,
           sessionID: this.sessionID,
           models: h.models,
-          current: this.sessionID ? h.store.view(this.sessionID)?.model : h.defaultModel,
+          current: this.sessionID ? h.store.view(this.sessionID)?.model : this.newSessionModel(),
         }).catch(() => []);
         void this.panel.webview.postMessage({ type: "completions", name: m.name, arg: m.arg, items });
         return;
@@ -509,7 +516,7 @@ export class ChatPanel {
       case "setModel":
         if (c && this.sessionID) await this.assertOwner();
         if (c && this.sessionID) await c.switchModel(this.sessionID, { providerID: m.providerID, id: m.id });
-        else await vscode.workspace.getConfiguration("opencodeVsc").update("model", `${m.providerID}/${m.id}`, vscode.ConfigurationTarget.Workspace);
+        else this.pendingModel = { providerID: m.providerID, id: m.id };
         this.schedule(0);
         return;
       case "setAgent":
@@ -555,7 +562,7 @@ export class ChatPanel {
     const c = this.host.client();
     if (!c) throw new Error("opencode server is not running");
     if (!this.sessionID) {
-      const s = await c.createSession({ model: this.configuredModel(), agent: this.pendingAgent, directory: c.directory });
+      const s = await c.createSession({ model: this.pendingModel ?? this.configuredModel(), agent: this.pendingAgent, directory: c.directory });
       this.host.store.upsertInfo(s);
       this.sessionID = s.id;
       this.lastOwnWrite = Date.now();
