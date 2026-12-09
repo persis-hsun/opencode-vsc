@@ -1179,8 +1179,12 @@ function onMarkdownClick(e: MouseEvent) {
     e.preventDefault();
     const code = copy.closest("pre")?.querySelector("code")?.textContent ?? "";
     void copyText(code).then(() => {
-      copy.textContent = "Copied";
-      setTimeout(() => (copy.textContent = "Copy"), 1200);
+      copy.classList.add("copied");
+      copy.title = "Copied";
+      setTimeout(() => {
+        copy.classList.remove("copied");
+        copy.title = "Copy code";
+      }, 1200);
     });
     return;
   }

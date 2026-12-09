@@ -35,6 +35,9 @@ const aliases: Record<string, string> = {
   yml: "yaml", toml: "ini", html: "xml", svg: "xml", md: "markdown", patch: "diff", ll: "llvm", asm: "x86asm", ptx: "x86asm", make: "makefile",
 };
 
+const COPY_ICON = `<svg class="ic-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5"/></svg>`;
+const CHECK_ICON = `<svg class="ic-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>`;
+
 const escape = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
 
 const md = new MarkdownIt({
@@ -51,7 +54,7 @@ const md = new MarkdownIt({
       } catch {}
     }
     const label = info ? `<span class="code-lang">${escape(info)}</span>` : "";
-    return `<pre class="code"><div class="code-head">${label}<button class="code-copy" title="Copy">Copy</button></div><code class="hljs">${body}</code></pre>`;
+    return `<pre class="code"><div class="code-head">${label}<button class="code-copy" title="Copy code" aria-label="Copy code">${COPY_ICON}${CHECK_ICON}</button></div><code class="hljs">${body}</code></pre>`;
   },
 });
 md.use(katexPlugin as any, { throwOnError: false, trust: false, strict: "ignore", output: "html" });
