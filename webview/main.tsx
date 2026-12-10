@@ -703,7 +703,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
   const addNew = () => {
     let n = 1;
     while (drafts.some((a) => a.id === `subagent-${n}`)) n++;
-    const a: AgentDraft = { id: `subagent-${n}`, name: `subagent-${n}`, builtIn: false, inConfig: false, permissionRules: 0, mode: "subagent", isNew: true };
+    const a: AgentDraft = { id: `subagent-${n}`, name: `subagent-${n}`, builtIn: false, inConfig: false, source: "json", file: path, permissionRules: 0, mode: "subagent", isNew: true };
     setDrafts((ds) => [...ds, a]);
     setSel(a.id);
   };
@@ -717,7 +717,11 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
             ‹
           </button>
           <span class="modal-title">Configure subagents</span>
-          {path && <span class="muted small cfg-path" title={path}><bdi>{tildify(path)}</bdi></span>}
+          {(cur?.file ?? path) && (
+            <span class="muted small cfg-path" title={`Saved to ${cur?.file ?? path}`}>
+              <bdi>{tildify((cur?.file ?? path)!)}</bdi>
+            </span>
+          )}
           <span class="spacer" />
           {dirty && <span class="muted small">unsaved changes</span>}
           <button onClick={save} disabled={!dirty || !!invalid || saving} title={invalid ? `Fix "${invalid.id}" first` : "Save to the config file, reload opencode and go back"}>
@@ -737,6 +741,8 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                     <span class="cfg-item-name">{a.id}</span>
                     {isDirty(a) && <span class="cfg-dot" title={a.removed ? (a.builtIn ? "will be reset" : "will be deleted") : "changed"}>●</span>}
                     <span class="spacer" />
+                    {a.source === "markdown" && <span class="tag" title={a.file}>md</span>}
+                    {a.readOnly && <span class="tag" title="The file isn't writable">read-only</span>}
                     <span class="tag">{a.builtIn ? "built-in" : "custom"}</span>
                   </div>
                 ))}
@@ -749,14 +755,28 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                   {cur.removed ? (
                     <div class="cfg-removed">
                       <p>
-                        <b>{cur.id}</b> will be {cur.builtIn ? "reset to opencode's defaults" : "deleted"} when you save.
+                        <b>{cur.id}</b> will be {cur.builtIn ? "reset to opencode's defaults" : "deleted"} when you save
+                        {cur.source === "markdown" ? <> (its file is renamed to <code>{tildify(cur.file ?? "")}.bak</code>)</> : null}.
                       </p>
                       <button class="secondary" onClick={() => update({ removed: false })}>
                         Undo
                       </button>
                     </div>
                   ) : (
-                    <>
+                    <fieldset class="cfg-fieldset" disabled={!!cur.readOnly}>
+                      <div class="muted small cfg-source">
+                        {cur.source === "markdown" ? (
+                          <>
+                            Defined in <code title={cur.file}>{tildify(cur.file ?? "")}</code>: frontmatter and instructions are edited in that file; other
+                            frontmatter (permissions, …) is kept.
+                            {cur.readOnly && <b> The file isn't writable, so this subagent is read-only.</b>}
+                          </>
+                        ) : (
+                          <>
+                            {cur.isNew ? "Will be added to" : "Defined in"} <code title={cur.file}>{tildify(cur.file ?? path ?? "")}</code> (<code>agents.{cur.id}</code>).
+                          </>
+                        )}
+                      </div>
                       <label class="cfg-field">
                         <span>Name</span>
                         {cur.isNew ? (
@@ -866,19 +886,24 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                       </div>
                       {cur.permissionRules > 0 && (
                         <div class="muted small">
-                          {cur.permissionRules} permission rule{cur.permissionRules === 1 ? "" : "s"} in the config file are kept as they are (edit them in the file).
+                          {cur.permissionRules} permission rule{cur.permissionRules === 1 ? "" : "s"} in {cur.source === "markdown" ? "the file's frontmatter" : "the config file"} are kept as they are (edit them in the file).
                         </div>
                       )}
                       <div class="cfg-actions">
                         {cur.builtIn
                           ? cur.inConfig && (
-                              <button class="secondary" onClick={() => update({ removed: true })} title="Remove this subagent's overrides from the config file">
+                              <button
+                                class="secondary"
+                                onClick={() => update({ removed: true })}
+                                title={cur.source === "markdown" ? "Rename its markdown file to .md.bak so opencode's defaults apply" : "Remove this subagent's overrides from the config file"}
+                              >
                                 Reset to defaults
                               </button>
                             )
                           : (
                               <button
                                 class="secondary danger"
+                                title={cur.source === "markdown" ? "Renames its markdown file (or the symlink to it) to .md.bak; nothing is deleted" : "Remove agents." + cur.id + " from the config file"}
                                 onClick={() =>
                                   cur.isNew
                                     ? (setDrafts((ds) => ds.filter((a) => a.id !== cur.id)), setSel(drafts.find((a) => a.id !== cur.id)?.id))
@@ -889,7 +914,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                               </button>
                             )}
                       </div>
-                    </>
+                    </fieldset>
                   )}
                 </div>
               ) : (
@@ -981,7 +1006,11 @@ function Transcript({
   onOpenAgent: (id: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Follow new output only while the user is at the bottom. Any move up (wheel, touchpad, keys,
+  // scrollbar) detaches; scrolling back to the end re-attaches. `autoTop` is where we last scrolled
+  // to ourselves, so our own scrolling isn't mistaken for the user's.
   const stick = useRef(true);
+  const autoTop = useRef(0);
   // The prompt currently pinned at the top (gets a shadow and a fade so the text under it doesn't crowd it).
   const [stuckID, setStuckID] = useState<string | null>(null);
   const updateStuck = (el: HTMLElement) => {
@@ -1002,15 +1031,28 @@ function Transcript({
       stick.current = false;
       document.getElementById(`it-${target}`)?.scrollIntoView({ block: "center" });
       if (jump) onJumped();
-    } else if (el && stick.current) el.scrollTop = el.scrollHeight;
+    } else if (el && stick.current) {
+      el.scrollTop = el.scrollHeight;
+      autoTop.current = el.scrollTop;
+    }
   });
   return (
     <div
       class="transcript"
       ref={ref}
+      tabIndex={-1}
+      onWheel={(e) => {
+        if (e.deltaY < 0) stick.current = false;
+      }}
+      onKeyDown={(e) => {
+        if (["ArrowUp", "PageUp", "Home"].includes(e.key)) stick.current = false;
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+        if (el.scrollTop < autoTop.current - 1) stick.current = false; // the user moved up
+        if (atBottom) stick.current = true;
+        if (stick.current) autoTop.current = el.scrollTop;
         updateStuck(el);
       }}
     >
@@ -1479,7 +1521,10 @@ function elapsed(ms: number) {
 }
 
 /** Composer-foot pill for background jobs; opens a list grouped by the (sub)agent that owns each job. */
-function JobsButton({ jobs: allJobs, tree, readOnly, onOpenAgent }: { jobs: JobView[]; tree?: AgentNode; readOnly: boolean; onOpenAgent: (id: string) => void }) {
+function JobsButton({ jobs: stateJobs, tree, readOnly, onOpenAgent }: { jobs: JobView[]; tree?: AgentNode; readOnly: boolean; onOpenAgent: (id: string) => void }) {
+  // Only work that is still running in the background is listed; finished jobs show up in the
+  // transcript instead (result cards, and the tool card's "finished in background" label).
+  const allJobs = stateJobs.filter((j) => j.status === "running");
   // A job that launched a subagent is shown as that subagent's group, not as a job: leave it out
   // of the counts. (jobEntries still gets it, to place the group where the subagent was launched.)
   const treeIDs = new Set([tree?.id, ...flatten(tree).map((n) => n.id)]);
@@ -1519,7 +1564,7 @@ function JobsButton({ jobs: allJobs, tree, readOnly, onOpenAgent }: { jobs: JobV
       <button
         class={`ghost agents-btn jobs-btn ${running ? "active" : ""}`}
         onClick={() => setOpen((o) => !o)}
-        title={`${running} background job${running === 1 ? "" : "s"} running · ${jobs.length - running} recently finished`}
+        title={`${running} background job${running === 1 ? "" : "s"} running — click for the list`}
       >
         <span class={`agent-dot ${running ? "on" : ""}`} />
         <span class="jobs-icon">⚙</span>
@@ -1556,7 +1601,7 @@ function jobEntries(own: JobView[], children: AgentNode[], depth: number, ctx: J
     const child = j.childSessionID ? children.find((c) => c.id === j.childSessionID) : undefined;
     if (!child) return <JobRow key={j.id} j={j} ctx={ctx} />;
     linked.add(child.id);
-    return <JobGroup key={j.id} n={child} depth={depth} ctx={ctx} launched />;
+    return <JobGroup key={j.id} n={child} depth={depth} ctx={ctx} />;
   });
   for (const c of children) if (!linked.has(c.id)) out.push(<JobGroup key={c.id} n={c} depth={depth} ctx={ctx} />);
   return out;

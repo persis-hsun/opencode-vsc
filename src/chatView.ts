@@ -756,16 +756,8 @@ export class ChatPanel {
         await h.open(r.data.id);
         return;
       }
-      case "mcps": {
-        const r = await c.request<any>("GET", "/api/mcp");
-        const list = (r.data ?? []) as any[];
-        if (!list.length) return this.notice("No MCP servers configured.");
-        await vscode.window.showQuickPick(
-          list.map((m) => ({ label: m.name ?? m.id ?? "?", description: m.status?.status ?? "" })),
-          { title: "MCP servers" },
-        );
-        return;
-      }
+      case "mcps":
+        return manageMcps(c);
       case "redo":
         await c.request("DELETE", `/api/session/${needSession()}/revert`);
         return;
@@ -993,7 +985,91 @@ function truncate(s: string, n: number) {
  * opencode 2.5 calls providers "integrations"; the catalog (~340 entries from models.dev) loads a few
  * seconds after the server starts, so wait for it instead of showing an empty list.
  */
-async function connectIntegration(c: OpencodeClient) {
+const MCP_ICON: Record<string, string> = {
+  connected: "$(pass-filled)",
+  failed: "$(error)",
+  needs_auth: "$(key)",
+  pending: "$(sync~spin)",
+  disabled: "$(circle-slash)",
+};
+
+/**
+ * "/mcps": list MCP servers with their status. Picking one acts on it: failed / disabled / pending
+ * servers are (re)connected, connected ones can be reconnected or disconnected, and servers that need
+ * auth start their integration's login. The list reopens with the new status until dismissed.
+ */
+async function manageMcps(c: OpencodeClient) {
+  const fetchList = async () => ((await c.request<any>("GET", "/api/mcp")).data ?? []) as any[];
+  let focus: string | undefined;
+  for (;;) {
+    const list = await fetchList();
+    if (!list.length) return void vscode.window.showInformationMessage("No MCP servers configured.");
+    const items = list.map((m) => {
+      const st: string = m.status?.status ?? "unknown";
+      const action = st === "connected" ? "click for options" : st === "needs_auth" ? "click to log in" : st === "pending" ? "connecting… click to retry" : "click to connect";
+      return {
+        label: `${MCP_ICON[st] ?? "$(question)"} ${m.title ?? m.name}`,
+        description: `${st.replace("_", " ")} · ${action}`,
+        detail: m.status?.error ? String(m.status.error).replace(/\s+/g, " ").slice(0, 300) : undefined,
+        m,
+      };
+    });
+    const qp = vscode.window.createQuickPick<(typeof items)[number]>();
+    qp.title = "MCP servers";
+    qp.placeholder = "Pick a server to connect, retry or disconnect it";
+    qp.matchOnDetail = true;
+    qp.items = items;
+    const pre = items.find((i) => i.m.name === focus);
+    if (pre) qp.activeItems = [pre];
+    const pick = await new Promise<(typeof items)[number] | undefined>((resolve) => {
+      qp.onDidAccept(() => resolve(qp.selectedItems[0]));
+      qp.onDidHide(() => resolve(undefined));
+      qp.show();
+    });
+    qp.dispose();
+    if (!pick) return;
+    const m = pick.m;
+    const name: string = m.name;
+    focus = name;
+    const st: string = m.status?.status ?? "";
+    const path = `/api/experimental/mcp/${encodeURIComponent(name)}`;
+    const connect = () =>
+      vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Connecting MCP server ${m.title ?? name}…` }, async () => {
+        await c.request("POST", `${path}/connect`);
+        // connect answers once the attempt is started; wait for it to settle.
+        for (let i = 0; i < 30; i++) {
+          const now = (await fetchList()).find((x) => x.name === name)?.status;
+          if (now && now.status !== "pending") return now;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        return { status: "pending" };
+      });
+    try {
+      if (st === "needs_auth") {
+        if (m.integrationID) await connectIntegration(c, m.integrationID);
+        else void vscode.window.showWarningMessage(`${m.title ?? name} needs authentication: ${m.status?.error ?? ""}`);
+        continue;
+      }
+      if (st === "connected") {
+        const act = await vscode.window.showQuickPick(["$(refresh) Reconnect", "$(debug-disconnect) Disconnect"], { title: `${m.title ?? name} (connected)` });
+        if (!act) continue;
+        await c.request("POST", `${path}/disconnect`);
+        if (act.includes("Disconnect")) {
+          void vscode.window.showInformationMessage(`Disconnected ${m.title ?? name} (until it's reconnected or opencode restarts).`);
+          continue;
+        }
+      }
+      const res: any = await connect();
+      if (res?.status === "connected") void vscode.window.showInformationMessage(`Connected ${m.title ?? name}.`);
+      else if (res?.status === "needs_auth") void vscode.window.showWarningMessage(`${m.title ?? name} needs authentication. Pick it again to log in.`);
+      else void vscode.window.showErrorMessage(`${m.title ?? name}: ${res?.status ?? "failed"}${res?.error ? ` — ${res.error}` : ""}`);
+    } catch (e: any) {
+      void vscode.window.showErrorMessage(`${m.title ?? name}: ${e?.message ?? e}`);
+    }
+  }
+}
+
+async function connectIntegration(c: OpencodeClient, preselect?: string) {
   const fetchList = async () => ((await c.request<any>("GET", "/api/integration")).data ?? []) as any[];
   let list = await fetchList();
   if (!list.length)
@@ -1008,7 +1084,10 @@ async function connectIntegration(c: OpencodeClient) {
       },
     );
   if (!list.length) return void vscode.window.showWarningMessage("opencode returned no providers. Check its network access (the catalog comes from models.dev) and try again.");
-  const integ = await vscode.window.showQuickPick(
+  const pre = preselect ? list.find((i) => i.id === preselect) : undefined;
+  const integ = pre
+    ? { label: pre.name ?? pre.id, i: pre }
+    : await vscode.window.showQuickPick(
     list
       .map((i) => ({
         label: i.name ?? i.id,

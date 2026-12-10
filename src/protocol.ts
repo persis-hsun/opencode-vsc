@@ -61,6 +61,12 @@ export interface AgentConfigView {
   builtIn: boolean;
   /** Has an entry in the config file. */
   inConfig: boolean;
+  /** Where it's defined: opencode.json, or a markdown file in an agent(s)/ directory. */
+  source: "json" | "markdown";
+  /** The file an edit is written to. */
+  file?: string;
+  /** The file can't be written (e.g. owned by another user). */
+  readOnly?: boolean;
   /** The server's description (built-in text when the config doesn't set one). */
   effectiveDescription?: string;
   /** "providerID/modelID"; unset = same model as the main agent. */
@@ -77,7 +83,7 @@ export interface AgentConfigView {
   permissionRules: number;
 }
 
-export type AgentConfigEdit = Omit<AgentConfigView, "name" | "builtIn" | "inConfig" | "effectiveDescription" | "permissionRules">;
+export type AgentConfigEdit = Omit<AgentConfigView, "name" | "builtIn" | "inConfig" | "effectiveDescription" | "permissionRules" | "source" | "file" | "readOnly">;
 
 /** opencode 2.5 background job (GET /api/experimental/job, experimental.job.updated). */
 export interface JobView {

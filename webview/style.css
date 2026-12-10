@@ -555,3 +555,6 @@ button.effort-stop:disabled { opacity: 0.3; cursor: not-allowed; }
 .cfg-actions { display: flex; gap: 8px; }
 button.danger { color: var(--vscode-errorForeground); }
 .cfg-removed { padding: 20px 0; }
+.cfg-fieldset { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.cfg-fieldset:disabled { opacity: 0.75; }
+.cfg-source code { font-size: 0.95em; }
