@@ -17,10 +17,35 @@ Open a chat tab with the status-bar **OpenCode** button, the editor title-bar ic
 
 If a session's folder isn't the folder open in VS Code (after `/cd`, or for a worktree agent), the folder is shown beside the title in the top bar.
 
+### Configuring subagents
+
+The subagents pill under the input box is always shown. Click it, then **⚙ Configure**, to edit the subagents opencode can start (`agents` in `opencode.json`):
+- **What you can set:** model, effort, description (the main agent reads it to decide when to use the subagent), instructions (system prompt), mode, max steps, colour, hidden and disabled.
+- **Adding and removing:** add a new subagent, delete a custom one, or reset a built-in one (`general`, `explore`) to opencode's defaults.
+- **Saving:** **Save** writes the changes to the highest-priority config file the server reads, keeps the previous file as `.bak`, reloads opencode and goes back. **‹** (or Esc) goes back without saving.
+- **Permission rules** aren't editable here; existing ones are kept.
+- **When changes apply:** to subagents started after saving.
+
+### Reasoning effort
+
+Open the model menu. The **Effort** slider at the bottom sets low / medium / high / xhigh / max for the current session; the level is shown next to the model name. Levels are opencode model *variants*, sent to the model as `reasoningEffort` (OpenAI-compatible providers send it as `reasoning_effort`). Levels the model doesn't offer are greyed out, and **Default** uses the model's own default. Switching models keeps the level when the new model offers it.
+
+opencode gives OpenAI-compatible providers (LiteLLM, vLLM) only low/medium/high. To add xhigh and max, list all five variants on each model in `opencode.json`. A configured list replaces the defaults, so include all five:
+
+```json
+"variants": [
+  { "id": "low", "settings": { "reasoningEffort": "low" } },
+  { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+  { "id": "high", "settings": { "reasoningEffort": "high" } },
+  { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+  { "id": "max", "settings": { "reasoningEffort": "max" } }
+]
+```
+
 ### Background tasks
 
 - While a tool is running (e.g. a long shell command or a subagent the agent is waiting on), click **⤓ Background** next to Stop, press **Ctrl+B** (Cmd+B on macOS) in the chat tab, or type `/background` (`/bg`). The work keeps running and the agent continues; it's notified with the output when the work finishes.
-- The **⚙ N running** pill under the input box (next to the subagents pill) lists the background jobs of this session and its subagents, with elapsed time and **Cancel**. Finished jobs stay listed for 10 minutes. Click a subagent job to open its transcript.
+- The **⚙ N running** pill under the input box (next to the subagents pill) lists the background jobs of this session and its subagents, with elapsed time and **Cancel**. Jobs are grouped by the subagent that owns them: this session's jobs at the top, then one expandable group per subagent, nested like the subagents themselves. Each subagent appears once, in place of the job that launched it, and its header shows the subagent's own state (working, done or failed). Groups with running jobs start expanded. Finished jobs stay listed for 10 minutes. Click a subagent job to open its transcript.
 - A backgrounded tool card shows "running in background", then "finished in background". The result arrives as a **Background shell finished** card containing the output.
 - Uses opencode's experimental job API (`/api/experimental/job`), which may change in a later opencode version.
 

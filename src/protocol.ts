@@ -53,6 +53,32 @@ export type Item =
     }
   | { kind: "notice"; id: string; level: "info" | "error"; text: string };
 
+/** A subagent as configured in opencode.json (`agents.<id>`), plus what the server reports. */
+export interface AgentConfigView {
+  id: string;
+  name: string;
+  /** opencode's own subagent (general, explore): can be reset, not deleted. */
+  builtIn: boolean;
+  /** Has an entry in the config file. */
+  inConfig: boolean;
+  /** The server's description (built-in text when the config doesn't set one). */
+  effectiveDescription?: string;
+  /** "providerID/modelID"; unset = same model as the main agent. */
+  model?: string;
+  variant?: string;
+  description?: string;
+  system?: string;
+  mode?: "subagent" | "all";
+  steps?: number;
+  color?: string;
+  hidden?: boolean;
+  disabled?: boolean;
+  /** Permission rules in the entry (kept as-is; not editable here). */
+  permissionRules: number;
+}
+
+export type AgentConfigEdit = Omit<AgentConfigView, "name" | "builtIn" | "inConfig" | "effectiveDescription" | "permissionRules">;
+
 /** opencode 2.5 background job (GET /api/experimental/job, experimental.job.updated). */
 export interface JobView {
   id: string;
@@ -233,7 +259,9 @@ export type HostToWebview =
   | { type: "completions"; name: string; arg: string; items: Completion[] }
   | { type: "openFind" }
   | { type: "attachments"; files: Attachment[]; errors?: string[] }
-  | { type: "thumb"; id: string; uri?: string };
+  | { type: "thumb"; id: string; uri?: string }
+  | { type: "agentConfig"; path?: string; agents?: AgentConfigView[]; error?: string }
+  | { type: "agentConfigSaved"; path?: string; error?: string };
 
 export type WebviewToHost =
   | { type: "ready" }
@@ -246,6 +274,9 @@ export type WebviewToHost =
   /** Move the session's running foreground tools to the background. */
   | { type: "background" }
   | { type: "cancelJob"; id: string }
+  | { type: "getAgentConfig" }
+  /** Write subagent edits into the config file, then reload; replies "agentConfigSaved". */
+  | { type: "saveAgentConfig"; edits: AgentConfigEdit[]; removed: string[] }
   | { type: "slash"; name: string; args: string }
   | { type: "takeOver" }
   | { type: "viewSession"; id?: string }
@@ -260,7 +291,8 @@ export type WebviewToHost =
   | { type: "formCancel"; sessionID: string; formID: string }
   | { type: "openExternal"; url: string }
   | { type: "permission"; sessionID: string; requestID: string; decision: "once" | "always" | "reject" }
-  | { type: "setModel"; providerID: string; id: string }
+  /** `variant` is the reasoning effort (e.g. "high"); omitted/null uses the model's default. */
+  | { type: "setModel"; providerID: string; id: string; variant?: string | null }
   | { type: "setAgent"; id: string }
   | { type: "openFile"; path: string; line?: number }
   | { type: "openDiff"; path: string }

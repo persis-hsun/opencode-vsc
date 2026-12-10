@@ -487,3 +487,71 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .job-time { flex: none; font-size: 11px; }
 .job-row.error .job-time, .job-row.cancelled .job-time { color: var(--vscode-errorForeground); }
 .job-cancel { flex: none; padding: 1px 8px; font-size: 11px; }
+
+/* Effort slider (bottom of the model menu) */
+.dd-badge { color: var(--vscode-descriptionForeground); }
+.dd-menu.has-footer { padding-bottom: 0; }
+.dd-footer { position: sticky; bottom: 0; background: inherit; border-top: 1px solid var(--vscode-menu-separatorBackground, var(--vscode-panel-border)); margin-top: 4px; }
+.effort { padding: 8px 14px 8px; min-width: 240px; }
+.effort-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; margin-bottom: 8px; }
+.effort-value { font-weight: 600; }
+.effort-reset { font-size: 11px; cursor: pointer; color: var(--vscode-textLink-foreground); }
+.effort-track { position: relative; height: 14px; margin: 0 6px; outline: none; }
+.effort-track:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 4px; border-radius: 4px; }
+.effort-rail, .effort-fill { position: absolute; top: 6px; left: 0; height: 2px; border-radius: 1px; }
+.effort-rail { right: 0; background: var(--vscode-panel-border); }
+.effort-fill { background: var(--vscode-focusBorder); }
+button.effort-stop { position: absolute; top: 2px; width: 10px; height: 10px; margin-left: -5px; padding: 0; border-radius: 50%;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); border: 2px solid var(--vscode-panel-border); cursor: pointer; }
+button.effort-stop:hover:not(:disabled) { border-color: var(--vscode-focusBorder); background: var(--vscode-menu-background, var(--vscode-editorWidget-background)); }
+button.effort-stop.on { border-color: var(--vscode-focusBorder); }
+button.effort-stop.cur { background: var(--vscode-focusBorder); transform: scale(1.25); }
+button.effort-stop:disabled { opacity: 0.3; cursor: not-allowed; }
+.effort-labels { display: flex; justify-content: space-between; margin-top: 6px; font-size: 10.5px; color: var(--vscode-descriptionForeground); }
+.effort-labels span { cursor: pointer; width: 0; display: flex; justify-content: center; white-space: nowrap; }
+.effort-labels span:first-child { justify-content: flex-start; }
+.effort-labels span:last-child { justify-content: flex-end; }
+.effort-labels span.cur { color: var(--vscode-foreground); font-weight: 600; }
+.effort-labels span.off { opacity: 0.4; cursor: not-allowed; }
+
+/* Background jobs grouped by owning subagent */
+.job-group-head { display: flex; align-items: center; gap: 6px; padding: 4px 12px; cursor: pointer; user-select: none; }
+.job-group-head:hover { background: var(--vscode-list-hoverBackground); }
+.job-chev { width: 10px; flex: none; font-size: 10px; opacity: 0.8; }
+.job-group-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-open { flex: none; font-size: 11px; cursor: pointer; color: var(--vscode-textLink-foreground); }
+.job-group-body { margin-left: 18px; border-left: 1px solid var(--vscode-panel-border); }
+.job-group-body .job-row, .job-group-body .job-group-head { padding-left: 8px; }
+
+/* Subagent configuration */
+.modal-back { font-size: 18px; line-height: 1; padding: 0 8px 2px !important; border: 1px solid var(--vscode-panel-border) !important; border-radius: 4px; }
+.cfg-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; max-width: 40%; }
+.cfg-error { margin: 8px 14px 0; }
+.cfg-body { display: flex; gap: 18px; align-items: flex-start; padding: 14px 16px 18px; min-height: 360px; }
+.cfg-list { flex: 0 0 220px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
+.cfg-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.cfg-item:hover { background: var(--vscode-list-hoverBackground); }
+.cfg-item.sel { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.cfg-item.removed .cfg-item-name { text-decoration: line-through; opacity: 0.6; }
+.cfg-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-swatch { width: 8px; height: 8px; border-radius: 50%; flex: none; border: 1px solid var(--vscode-panel-border); }
+.cfg-dot { color: var(--vscode-editorWarning-foreground); font-size: 9px; }
+.cfg-add { margin-top: 6px; text-align: left; }
+.cfg-form { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.cfg-field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.cfg-field > span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; }
+.cfg-field input, .cfg-field textarea, .cfg-field select { font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 3px; padding: 4px 6px; outline: none; }
+.cfg-field textarea { resize: vertical; font-family: var(--vscode-editor-font-family); font-size: 12px; }
+.cfg-field input:focus, .cfg-field textarea:focus, .cfg-field select:focus { border-color: var(--vscode-focusBorder); }
+.cfg-field select { background: var(--vscode-dropdown-background, var(--vscode-input-background)); color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground)); }
+.cfg-static { padding: 4px 0; font-weight: 600; }
+.cfg-row { display: flex; gap: 12px; }
+.cfg-color { display: flex; gap: 6px; align-items: center; }
+.cfg-color input[type=color] { width: 30px; height: 26px; padding: 0 2px; flex: none; }
+.cfg-color input:not([type=color]) { flex: 1; min-width: 0; }
+.cfg-checks { display: flex; gap: 20px; flex-wrap: wrap; }
+.cfg-checks label { display: inline-flex; align-items: center; gap: 4px; }
+.cfg-actions { display: flex; gap: 8px; }
+button.danger { color: var(--vscode-errorForeground); }
+.cfg-removed { padding: 20px 0; }

@@ -1,8 +1,8 @@
-import { createContext, Fragment, render } from "preact";
+import { createContext, Fragment, render, type ComponentChildren } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import "katex/dist/katex.min.css";
 import { renderMarkdown } from "./markdown";
-import type { AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
+import type { AgentConfigEdit, AgentConfigView, AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
 import "./style.css";
 
 declare function acquireVsCodeApi(): { postMessage(m: WebviewToHost): void; getState(): any; setState(s: any): void };
@@ -151,7 +151,8 @@ function App() {
       {st.active && (st.ownership.state === "other" || st.ownership.state === "none") && <OwnershipBanner st={st} />}
       <Composer st={st} onOpenAgent={openAgent} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
-      {page.kind === "agents" && st.agentTree && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} />}
+      {page.kind === "agents" && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} onConfigure={() => push({ kind: "agentConfig" })} />}
+      {page.kind === "agentConfig" && <AgentConfigModal st={st} onBack={back} />}
     </div>
   );
 }
@@ -486,7 +487,7 @@ function FindBar({ s, find, setFind }: { s: SessionView; find: { query: string; 
 /** Lets transcript cards look up live subagent status and open a subagent's page. */
 const AgentCtx = createContext<{ tree?: AgentNode; open: (id: string) => void }>({ open: () => {} });
 
-type Page = { kind: "chat" } | { kind: "agents" } | { kind: "agent"; id: string };
+type Page = { kind: "chat" } | { kind: "agents" } | { kind: "agentConfig" } | { kind: "agent"; id: string };
 
 function flatten(n: AgentNode | undefined): AgentNode[] {
   return n ? n.children.flatMap((c) => [c, ...flatten(c)]) : [];
@@ -501,7 +502,13 @@ function findNode(n: AgentNode | undefined, id: string): AgentNode | undefined {
 }
 function crumbs(pages: Page[], st: State): string[] {
   return pages.slice(0, -1).map((p) =>
-    p.kind === "chat" ? st.active?.title ?? "Chat" : p.kind === "agents" ? "Subagents" : findNode(st.agentTree, p.id)?.title ?? "Subagent",
+    p.kind === "chat"
+      ? st.active?.title ?? "Chat"
+      : p.kind === "agents"
+        ? "Subagents"
+        : p.kind === "agentConfig"
+          ? "Configure subagents"
+          : findNode(st.agentTree, p.id)?.title ?? "Subagent",
   );
 }
 
@@ -519,7 +526,6 @@ function AgentsIcon() {
 /** Top-bar button: subagent count with a green light while any is working, grey when all are idle. */
 function AgentsButton({ tree, onClick }: { tree?: AgentNode; onClick: () => void }) {
   const all = flatten(tree);
-  if (!all.length) return null;
   const active = all.filter((a) => a.busy).length;
   return (
     <button
@@ -530,7 +536,7 @@ function AgentsButton({ tree, onClick }: { tree?: AgentNode; onClick: () => void
       <span class={`agent-dot ${active ? "on" : ""}`} />
       <AgentsIcon />
       <span class="agents-count">{active ? active : all.length}</span>
-      <span class="muted agents-label">{active ? "working" : "idle"}</span>
+      <span class="muted agents-label">{active ? "working" : all.length ? "idle" : "subagents"}</span>
     </button>
   );
 }
@@ -584,7 +590,7 @@ function truncate(s: string, n: number) {
 }
 
 /** Centered window with the subagent tree drawn as a diagram (cards joined by connector lines). */
-function AgentsModal({ tree, onOpen, onClose }: { tree: AgentNode; onOpen: (id: string) => void; onClose: () => void }) {
+function AgentsModal({ tree, onOpen, onClose, onConfigure }: { tree?: AgentNode; onOpen: (id: string) => void; onClose: () => void; onConfigure: () => void }) {
   const all = flatten(tree);
   const active = all.filter((a) => a.busy).length;
   return (
@@ -597,21 +603,303 @@ function AgentsModal({ tree, onOpen, onClose }: { tree: AgentNode; onOpen: (id: 
             <span class={`agent-dot ${active ? "on" : ""}`} /> {active} working · {all.length - active} idle · {all.length} total
           </span>
           <span class="spacer" />
+          <button class="secondary" onClick={onConfigure} title="Configure the subagents opencode can use (opencode.json)">
+            ⚙ Configure
+          </button>
           <button class="ghost modal-close" onClick={onClose} title="Close (Esc)">
             ✕
           </button>
         </div>
         <div class="modal-body">
-          <div class="otree">
-            <ul>
-              <TreeNode n={tree} onOpen={onOpen} root />
-            </ul>
-          </div>
+          {tree && all.length ? (
+            <div class="otree">
+              <ul>
+                <TreeNode n={tree} onOpen={onOpen} root />
+              </ul>
+            </div>
+          ) : (
+            <div class="center muted">No subagents in this conversation yet. Use ⚙ Configure to set up the subagents opencode can start.</div>
+          )}
         </div>
         <div class="modal-foot muted small">
           <span><span class="agent-dot on" /> working</span>
           <span><span class="agent-dot" /> idle</span>
           <span>Click a node to open its transcript</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type AgentDraft = AgentConfigView & { isNew?: boolean; removed?: boolean };
+
+const editable = (a: AgentDraft): AgentConfigEdit => ({
+  id: a.id,
+  model: a.model || undefined,
+  variant: a.model ? a.variant || undefined : undefined,
+  description: a.description || undefined,
+  system: a.system || undefined,
+  mode: a.mode || undefined,
+  steps: a.steps || undefined,
+  color: a.color || undefined,
+  hidden: a.hidden || undefined,
+  disabled: a.disabled || undefined,
+});
+
+/** Edit `agents.<id>` in opencode.json: model, effort, description, instructions, mode, steps, color, flags. */
+function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
+  const [path, setPath] = useState<string>();
+  const [orig, setOrig] = useState<AgentDraft[] | null>(null);
+  const [drafts, setDrafts] = useState<AgentDraft[]>([]);
+  const [sel, setSel] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const on = (e: MessageEvent<HostToWebview>) => {
+      const d = e.data;
+      if (d?.type === "agentConfig") {
+        setError(d.error);
+        setPath(d.path);
+        if (d.agents) {
+          setOrig(d.agents);
+          setDrafts(d.agents.map((a) => ({ ...a })));
+          setSel((cur) => cur ?? d.agents![0]?.id);
+        }
+      }
+      if (d?.type === "agentConfigSaved") {
+        setSaving(false);
+        if (d.error) setError(d.error);
+        else onBack();
+      }
+    };
+    window.addEventListener("message", on);
+    send({ type: "getAgentConfig" });
+    return () => window.removeEventListener("message", on);
+  }, []);
+
+  const isDirty = (a: AgentDraft) => {
+    if (a.isNew || a.removed) return true;
+    const o = orig?.find((x) => x.id === a.id);
+    return !o || JSON.stringify(editable(o)) !== JSON.stringify(editable(a));
+  };
+  const dirty = drafts.some(isDirty);
+  const cur = drafts.find((a) => a.id === sel);
+  const update = (patch: Partial<AgentDraft>) => setDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, ...patch } : a)));
+  const newIdTaken = (id: string) => drafts.filter((a) => a.id === id).length > 1;
+  // Only changed entries are checked (an untouched entry is written back as it is).
+  const invalid = drafts.find(
+    (a) => !a.removed && isDirty(a) && (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(a.id) || newIdTaken(a.id) || (!a.builtIn && !a.description?.trim())),
+  );
+  const save = () => {
+    if (!dirty || invalid) return;
+    setSaving(true);
+    setError(undefined);
+    send({
+      type: "saveAgentConfig",
+      edits: drafts.filter((a) => !a.removed && isDirty(a)).map(editable),
+      removed: drafts.filter((a) => a.removed && !a.isNew).map((a) => a.id),
+    });
+  };
+  const addNew = () => {
+    let n = 1;
+    while (drafts.some((a) => a.id === `subagent-${n}`)) n++;
+    const a: AgentDraft = { id: `subagent-${n}`, name: `subagent-${n}`, builtIn: false, inConfig: false, permissionRules: 0, mode: "subagent", isNew: true };
+    setDrafts((ds) => [...ds, a]);
+    setSel(a.id);
+  };
+  const modelOpt = cur?.model ? st.models.find((m) => `${m.providerID}/${m.id}` === cur.model) : undefined;
+
+  return (
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onBack()}>
+      <div class="modal agents-modal agent-config" role="dialog" aria-label="Configure subagents">
+        <div class="modal-head">
+          <button class="ghost modal-back" onClick={onBack} title="Back to Subagents without saving (Esc)">
+            ‹
+          </button>
+          <span class="modal-title">Configure subagents</span>
+          {path && <span class="muted small cfg-path" title={path}><bdi>{tildify(path)}</bdi></span>}
+          <span class="spacer" />
+          {dirty && <span class="muted small">unsaved changes</span>}
+          <button onClick={save} disabled={!dirty || !!invalid || saving} title={invalid ? `Fix "${invalid.id}" first` : "Save to the config file, reload opencode and go back"}>
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+        {error && <div class="banner error cfg-error">{error}</div>}
+        <div class="modal-body cfg-body">
+          {!orig && !error ? (
+            <div class="center muted">Loading the agent configuration…</div>
+          ) : (
+            <>
+              <div class="cfg-list">
+                {drafts.map((a) => (
+                  <div key={a.id} class={`cfg-item ${a.id === sel ? "sel" : ""} ${a.removed ? "removed" : ""}`} onClick={() => setSel(a.id)}>
+                    <span class="cfg-swatch" style={{ background: a.color || "transparent" }} />
+                    <span class="cfg-item-name">{a.id}</span>
+                    {isDirty(a) && <span class="cfg-dot" title={a.removed ? (a.builtIn ? "will be reset" : "will be deleted") : "changed"}>●</span>}
+                    <span class="spacer" />
+                    <span class="tag">{a.builtIn ? "built-in" : "custom"}</span>
+                  </div>
+                ))}
+                <button class="ghost cfg-add" onClick={addNew}>
+                  + New subagent
+                </button>
+              </div>
+              {cur ? (
+                <div class="cfg-form">
+                  {cur.removed ? (
+                    <div class="cfg-removed">
+                      <p>
+                        <b>{cur.id}</b> will be {cur.builtIn ? "reset to opencode's defaults" : "deleted"} when you save.
+                      </p>
+                      <button class="secondary" onClick={() => update({ removed: false })}>
+                        Undo
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <label class="cfg-field">
+                        <span>Name</span>
+                        {cur.isNew ? (
+                          <input
+                            value={cur.id}
+                            onInput={(e) => {
+                              const id = (e.target as HTMLInputElement).value.trim();
+                              setDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, id, name: id } : a)));
+                              setSel(id);
+                            }}
+                          />
+                        ) : (
+                          <div class="cfg-static">
+                            {cur.id} {cur.builtIn && <span class="muted small">(opencode built-in)</span>}
+                          </div>
+                        )}
+                      </label>
+                      <label class="cfg-field">
+                        <span>Description</span>
+                        <textarea
+                          rows={3}
+                          value={cur.description ?? ""}
+                          placeholder={cur.builtIn ? cur.effectiveDescription ?? "" : "When should the main agent use this subagent? (required)"}
+                          onInput={(e) => update({ description: (e.target as HTMLTextAreaElement).value })}
+                        />
+                        <small class="muted">The main agent reads this to decide when to start the subagent.</small>
+                      </label>
+                      <div class="cfg-row">
+                        <label class="cfg-field">
+                          <span>Model</span>
+                          <select
+                            value={cur.model ?? ""}
+                            onChange={(e) => {
+                              const model = (e.target as HTMLSelectElement).value || undefined;
+                              const m = st.models.find((x) => `${x.providerID}/${x.id}` === model);
+                              update({ model, variant: cur.variant && m?.variants.includes(cur.variant) ? cur.variant : undefined });
+                            }}
+                          >
+                            <option value="">Same as the main agent</option>
+                            {cur.model && !st.models.some((m) => `${m.providerID}/${m.id}` === cur.model) && <option value={cur.model}>{cur.model} (unavailable)</option>}
+                            {groupModels(st).map(([provider, models]) => (
+                              <optgroup label={provider === "opencode" ? "OpenCode" : provider}>
+                                {models.map((m) => (
+                                  <option value={`${m.providerID}/${m.id}`}>{m.name}</option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                        </label>
+                        <label class="cfg-field">
+                          <span>Effort</span>
+                          <select value={cur.variant ?? ""} disabled={!modelOpt?.variants.length} onChange={(e) => update({ variant: (e.target as HTMLSelectElement).value || undefined })}>
+                            <option value="">Default</option>
+                            {(modelOpt?.variants ?? []).map((v) => (
+                              <option value={v}>{v}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <label class="cfg-field">
+                        <span>Instructions</span>
+                        <textarea
+                          rows={7}
+                          value={cur.system ?? ""}
+                          placeholder={cur.builtIn ? "(opencode's built-in instructions)" : "System prompt for this subagent"}
+                          onInput={(e) => update({ system: (e.target as HTMLTextAreaElement).value })}
+                        />
+                      </label>
+                      <div class="cfg-row">
+                        <label class="cfg-field">
+                          <span>Mode</span>
+                          <select value={cur.mode ?? ""} onChange={(e) => update({ mode: ((e.target as HTMLSelectElement).value || undefined) as any })}>
+                            {cur.builtIn && <option value="">Default</option>}
+                            <option value="subagent">Subagent only</option>
+                            <option value="all">Subagent and main agent</option>
+                          </select>
+                        </label>
+                        <label class="cfg-field">
+                          <span>Max steps</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={cur.steps ?? ""}
+                            placeholder="no limit"
+                            onInput={(e) => {
+                              const v = parseInt((e.target as HTMLInputElement).value, 10);
+                              update({ steps: Number.isFinite(v) && v > 0 ? v : undefined });
+                            }}
+                          />
+                        </label>
+                        <label class="cfg-field">
+                          <span>Color</span>
+                          <div class="cfg-color">
+                            <input type="color" value={/^#[0-9a-f]{6}$/i.test(cur.color ?? "") ? cur.color : "#888888"} onInput={(e) => update({ color: (e.target as HTMLInputElement).value })} />
+                            <input value={cur.color ?? ""} placeholder="none" onInput={(e) => update({ color: (e.target as HTMLInputElement).value || undefined })} />
+                          </div>
+                        </label>
+                      </div>
+                      <div class="cfg-checks">
+                        <label>
+                          <input type="checkbox" checked={!!cur.hidden} onChange={(e) => update({ hidden: (e.target as HTMLInputElement).checked })} /> Hidden
+                          <small class="muted"> (not offered in menus; the agent can still use it)</small>
+                        </label>
+                        <label>
+                          <input type="checkbox" checked={!!cur.disabled} onChange={(e) => update({ disabled: (e.target as HTMLInputElement).checked })} /> Disabled
+                        </label>
+                      </div>
+                      {cur.permissionRules > 0 && (
+                        <div class="muted small">
+                          {cur.permissionRules} permission rule{cur.permissionRules === 1 ? "" : "s"} in the config file are kept as they are (edit them in the file).
+                        </div>
+                      )}
+                      <div class="cfg-actions">
+                        {cur.builtIn
+                          ? cur.inConfig && (
+                              <button class="secondary" onClick={() => update({ removed: true })} title="Remove this subagent's overrides from the config file">
+                                Reset to defaults
+                              </button>
+                            )
+                          : (
+                              <button
+                                class="secondary danger"
+                                onClick={() =>
+                                  cur.isNew
+                                    ? (setDrafts((ds) => ds.filter((a) => a.id !== cur.id)), setSel(drafts.find((a) => a.id !== cur.id)?.id))
+                                    : update({ removed: true })
+                                }
+                              >
+                                Delete subagent
+                              </button>
+                            )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div class="center muted">Select a subagent, or add a new one.</div>
+              )}
+            </>
+          )}
+        </div>
+        <div class="modal-foot muted small">
+          <span>Saved to the opencode config file, then opencode reloads it. Changes apply to subagents started after saving.</span>
         </div>
       </div>
     </div>
@@ -1190,10 +1478,17 @@ function elapsed(ms: number) {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
-/** Composer-foot pill for background jobs; opens a list with elapsed time and Cancel. */
-function JobsButton({ jobs, readOnly, onOpenAgent }: { jobs: JobView[]; readOnly: boolean; onOpenAgent: (id: string) => void }) {
+/** Composer-foot pill for background jobs; opens a list grouped by the (sub)agent that owns each job. */
+function JobsButton({ jobs: allJobs, tree, readOnly, onOpenAgent }: { jobs: JobView[]; tree?: AgentNode; readOnly: boolean; onOpenAgent: (id: string) => void }) {
+  // A job that launched a subagent is shown as that subagent's group, not as a job: leave it out
+  // of the counts. (jobEntries still gets it, to place the group where the subagent was launched.)
+  const treeIDs = new Set([tree?.id, ...flatten(tree).map((n) => n.id)]);
+  const isLaunch = (j: JobView) => !!j.childSessionID && treeIDs.has(j.childSessionID);
+  const jobs = allJobs.filter((j) => !isLaunch(j));
   const [open, setOpen] = useState(false);
   const [, tick] = useState(0);
+  // Group expansion the user chose; otherwise groups with running jobs start open.
+  const [expanded, setExpanded] = useState<Map<string, boolean>>(new Map());
   const running = jobs.filter((j) => j.status === "running").length;
   useEffect(() => {
     if (!running && !open) return;
@@ -1204,6 +1499,21 @@ function JobsButton({ jobs, readOnly, onOpenAgent }: { jobs: JobView[]; readOnly
     if (!jobs.length) setOpen(false);
   }, [jobs.length]);
   if (!jobs.length) return null;
+
+  const bySession = new Map<string, JobView[]>();
+  for (const j of allJobs) bySession.set(j.sessionID, [...(bySession.get(j.sessionID) ?? []), j]);
+  // Counted jobs only (launch jobs excluded), for the group headers.
+  const subtreeJobs = (n: AgentNode): JobView[] => [...(bySession.get(n.id) ?? []).filter((j) => !isLaunch(j)), ...n.children.flatMap(subtreeJobs)];
+  // The tab's own jobs, plus any whose session isn't in the tree (yet), stay at the top level.
+  const top = allJobs.filter((j) => j.sessionID === tree?.id || !treeIDs.has(j.sessionID));
+  const ctx: JobListCtx = {
+    readOnly,
+    open: (id) => (setOpen(false), onOpenAgent(id)),
+    isOpen: (n, hasRunning) => expanded.get(n.id) ?? hasRunning,
+    toggle: (id, now) => setExpanded((m) => new Map(m).set(id, !now)),
+    subtreeJobs,
+    bySession,
+  };
   return (
     <span class="dd">
       <button
@@ -1219,33 +1529,98 @@ function JobsButton({ jobs, readOnly, onOpenAgent }: { jobs: JobView[]; readOnly
       {open && (
         <div class="dd-menu jobs-menu" onMouseLeave={() => setOpen(false)}>
           <div class="dd-label">Background jobs</div>
-          {jobs.map((j) => (
-            <div key={j.id} class={`job-row ${j.status}`}>
-              <span class="job-icon">{JOB_ICON[j.kind] ?? "•"}</span>
-              <span
-                class={`job-title ${j.childSessionID ? "link" : ""}`}
-                title={j.title}
-                onClick={() => {
-                  if (!j.childSessionID) return;
-                  setOpen(false);
-                  onOpenAgent(j.childSessionID);
-                }}
-              >
-                {j.title}
-              </span>
-              <span class="job-time muted">
-                {j.status === "running" ? elapsed(Date.now() - j.started) : `${j.status} · ${elapsed((j.completed ?? Date.now()) - j.started)}`}
-              </span>
-              {j.status === "running" && !readOnly && (
-                <button class="secondary job-cancel" title="Cancel this job" onClick={() => send({ type: "cancelJob", id: j.id })}>
-                  Cancel
-                </button>
-              )}
-            </div>
-          ))}
+          {jobEntries(top, tree?.children ?? [], 0, ctx)}
         </div>
       )}
     </span>
+  );
+}
+
+interface JobListCtx {
+  readOnly: boolean;
+  open: (sessionID: string) => void;
+  isOpen: (n: AgentNode, hasRunning: boolean) => boolean;
+  toggle: (id: string, now: boolean) => void;
+  subtreeJobs: (n: AgentNode) => JobView[];
+  bySession: Map<string, JobView[]>;
+}
+
+/**
+ * One level of the jobs list: plain job rows, except that a job that launched a subagent is
+ * replaced by that subagent's group (so each subagent appears once, where it was launched).
+ * Subagents not launched by a listed job follow, if they have jobs.
+ */
+function jobEntries(own: JobView[], children: AgentNode[], depth: number, ctx: JobListCtx) {
+  const linked = new Set<string>();
+  const out = own.map((j) => {
+    const child = j.childSessionID ? children.find((c) => c.id === j.childSessionID) : undefined;
+    if (!child) return <JobRow key={j.id} j={j} ctx={ctx} />;
+    linked.add(child.id);
+    return <JobGroup key={j.id} n={child} depth={depth} ctx={ctx} launched />;
+  });
+  for (const c of children) if (!linked.has(c.id)) out.push(<JobGroup key={c.id} n={c} depth={depth} ctx={ctx} />);
+  return out;
+}
+
+/**
+ * A subagent: its jobs, then its own subagents, nested under an expandable header that shows the
+ * subagent's own state. `launched`: shown even without jobs (it replaces the job that launched it).
+ */
+function JobGroup({ n, depth, ctx, launched }: { n: AgentNode; depth: number; ctx: JobListCtx; launched?: boolean }) {
+  const all = ctx.subtreeJobs(n);
+  if (!all.length && !launched) return null;
+  const run = all.filter((j) => j.status === "running").length;
+  const state = n.busy ? "working" : n.failed ? "failed" : "done";
+  const summary = !all.length
+    ? state
+    : `${state} · ${run ? `${run} running` : ""}${run && all.length - run ? ", " : ""}${all.length - run ? `${all.length - run} finished` : ""}`;
+  const expandable = all.length > 0;
+  const isOpen = expandable && ctx.isOpen(n, run > 0);
+  const own = ctx.bySession.get(n.id) ?? [];
+  return (
+    <div class="job-group" style={{ "--depth": depth } as any}>
+      <div
+        class={`job-group-head ${expandable ? "" : "leaf"}`}
+        onClick={() => (expandable ? ctx.toggle(n.id, isOpen) : ctx.open(n.id))}
+        title={`${n.title}\n${expandable ? `Click to ${isOpen ? "collapse" : "expand"}` : "Click to open the transcript"}`}
+      >
+        <span class="job-chev">{expandable ? (isOpen ? "▾" : "▸") : ""}</span>
+        <span class={`agent-dot ${n.busy ? "on" : n.failed ? "failed" : ""}`} />
+        <span class="job-group-title">{n.title}</span>
+        {n.agent && <span class="tag">{n.agent}</span>}
+        <span class="job-time muted">{summary}</span>
+        <a
+          class="job-open"
+          title="Open this subagent's transcript"
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.open(n.id);
+          }}
+        >
+          Open ›
+        </a>
+      </div>
+      {isOpen && <div class="job-group-body">{jobEntries(own, n.children, depth + 1, ctx)}</div>}
+    </div>
+  );
+}
+
+function JobRow({ j, ctx }: { j: JobView; ctx: JobListCtx }) {
+  return (
+    <div class={`job-row ${j.status}`}>
+      <span class="job-icon">{JOB_ICON[j.kind] ?? "•"}</span>
+      <span class={`job-title ${j.childSessionID ? "link" : ""}`} title={j.title} onClick={() => j.childSessionID && ctx.open(j.childSessionID)}>
+        {j.title}
+      </span>
+      <span class="job-time muted">
+        {j.status === "running" ? elapsed(Date.now() - j.started) : `${j.status} · ${elapsed((j.completed ?? Date.now()) - j.started)}`}
+      </span>
+      {j.status === "running" && !ctx.readOnly && (
+        <button class="secondary job-cancel" title="Cancel this job" onClick={() => send({ type: "cancelJob", id: j.id })}>
+          Cancel
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -1620,7 +1995,20 @@ function Composer({
   const checking = !!st.active && st.ownership.state === "checking";
   const readOnly = !!st.active && st.ownership.state !== "owner" && !checking;
   const model = st.active?.model ?? st.defaultModel;
-  const modelInput = st.models.find((m) => m.providerID === model?.providerID && m.id === model?.id)?.input;
+  const modelOpt = st.models.find((m) => m.providerID === model?.providerID && m.id === model?.id);
+  const modelInput = modelOpt?.input;
+  // Effort (model variant), optimistic like the mode switch until the host's state agrees.
+  // opencode stores "default" once a variant is cleared; treat it as none.
+  const rawVariant = (model as { variant?: string } | undefined)?.variant;
+  const serverVariant = rawVariant && rawVariant !== "default" ? rawVariant : undefined;
+  const [optimisticVariant, setOptimisticVariant] = useState<string | null | undefined>(undefined);
+  useEffect(() => setOptimisticVariant(undefined), [serverVariant, model?.providerID, model?.id, st.active?.id]);
+  const variant = optimisticVariant === undefined ? serverVariant : optimisticVariant ?? undefined;
+  const setEffort = (v: string | null) => {
+    if (!model) return;
+    setOptimisticVariant(v);
+    send({ type: "setModel", providerID: model.providerID, id: model.id, variant: v });
+  };
   const noImages = !!modelInput && !modelInput.includes("image");
   useEffect(() => ta.current?.focus(), [st.active?.id]);
   // Accept drops anywhere in the panel, not just on the input box.
@@ -1953,9 +2341,14 @@ function Composer({
                 label: provider === "opencode" ? "OpenCode" : provider,
                 items: models.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name })),
               }))}
+              badge={variant}
+              footer={model && !readOnly ? <EffortSlider supported={modelOpt?.variants ?? []} value={variant} onChange={setEffort} /> : undefined}
               onPick={(v) => {
                 const i = v.indexOf("/");
-                send({ type: "setModel", providerID: v.slice(0, i), id: v.slice(i + 1) });
+                const providerID = v.slice(0, i), id = v.slice(i + 1);
+                // Keep the effort level when the new model offers it.
+                const next = st.models.find((m) => m.providerID === providerID && m.id === id);
+                send({ type: "setModel", providerID, id, variant: variant && next?.variants.includes(variant) ? variant : null });
               }}
             />
             {busy && !readOnly && st.active?.items.some((i) => i.kind === "tool" && (i.status === "running" || i.status === "pending")) && (
@@ -1974,14 +2367,12 @@ function Composer({
             )}
           </div>
         </div>
-        {st.active && (
-          <div class="composer-foot">
-            <AgentsButton tree={st.agentTree} onClick={onAgents} />
-            <JobsButton jobs={st.jobs} readOnly={readOnly} onOpenAgent={onOpenAgent} />
-            <span class="spacer" />
-            <ContextLine view={st.active} limit={contextLimit(st, model)} />
-          </div>
-        )}
+        <div class="composer-foot">
+          <AgentsButton tree={st.agentTree} onClick={onAgents} />
+          <JobsButton jobs={st.jobs} tree={st.agentTree} readOnly={readOnly} onOpenAgent={onOpenAgent} />
+          <span class="spacer" />
+          {st.active && <ContextLine view={st.active} limit={contextLimit(st, model)} />}
+        </div>
       </div>
     </div>
   );
@@ -1989,6 +2380,83 @@ function Composer({
 
 interface DDItem { value: string; label: string; hint?: string }
 interface DDGroup { label?: string; warn?: boolean; items: DDItem[] }
+
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/**
+ * Reasoning effort, as opencode model variants. Levels the model doesn't offer are disabled;
+ * "Default" sends no variant (the model's own default).
+ */
+function EffortSlider({ supported, value, onChange }: { supported: string[]; value?: string; onChange: (v: string | null) => void }) {
+  const usable = EFFORT_LEVELS.filter((l) => supported.includes(l));
+  if (!usable.length)
+    return (
+      <div class="effort">
+        <div class="effort-head">
+          <span>Effort</span>
+          <span class="muted">not adjustable for this model</span>
+        </div>
+      </div>
+    );
+  const idx = value ? EFFORT_LEVELS.indexOf(value as any) : -1;
+  const step = (dir: number) => {
+    const cur = idx < 0 ? usable.indexOf("medium" as any) : usable.indexOf(value as any);
+    const next = usable[Math.max(0, Math.min(usable.length - 1, (cur < 0 ? 0 : cur) + dir))];
+    if (next && next !== value) onChange(next);
+  };
+  return (
+    <div class="effort">
+      <div class="effort-head">
+        <span>Effort</span>
+        <span class="effort-value">{value ?? "default"}</span>
+        <span class="spacer" />
+        {value && (
+          <a class="effort-reset" title="Use the model's default effort" onClick={() => onChange(null)}>
+            Default
+          </a>
+        )}
+      </div>
+      <div
+        class="effort-track"
+        role="slider"
+        tabIndex={0}
+        aria-label="Reasoning effort"
+        aria-valuemin={0}
+        aria-valuemax={EFFORT_LEVELS.length - 1}
+        aria-valuenow={idx < 0 ? undefined : idx}
+        aria-valuetext={value ?? "default"}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowDown") (e.preventDefault(), step(-1));
+          if (e.key === "ArrowRight" || e.key === "ArrowUp") (e.preventDefault(), step(1));
+        }}
+      >
+        <div class="effort-rail" />
+        {idx >= 0 && <div class="effort-fill" style={{ width: `${(idx / (EFFORT_LEVELS.length - 1)) * 100}%` }} />}
+        {EFFORT_LEVELS.map((l, i) => {
+          const ok = supported.includes(l);
+          return (
+            <button
+              key={l}
+              class={`effort-stop ${i <= idx ? "on" : ""} ${l === value ? "cur" : ""}`}
+              style={{ left: `${(i / (EFFORT_LEVELS.length - 1)) * 100}%` }}
+              disabled={!ok}
+              tabIndex={-1}
+              title={ok ? l : `${l}: not supported by this model`}
+              onClick={() => ok && l !== value && onChange(l)}
+            />
+          );
+        })}
+      </div>
+      <div class="effort-labels">
+        {EFFORT_LEVELS.map((l) => (
+          <span key={l} class={`${l === value ? "cur" : ""} ${supported.includes(l) ? "" : "off"}`} onClick={() => supported.includes(l) && l !== value && onChange(l)}>
+            {l}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** Themed dropdown (native <select> popups ignore the VS Code theme). Opens upward. */
 function Dropdown({
@@ -1998,6 +2466,8 @@ function Dropdown({
   onPick,
   open,
   setOpen,
+  badge,
+  footer,
 }: {
   title: string;
   value: string;
@@ -2005,6 +2475,10 @@ function Dropdown({
   onPick: (v: string) => void;
   open: boolean;
   setOpen: (o: boolean) => void;
+  /** Shown after the current value on the button (e.g. the effort level). */
+  badge?: string;
+  /** Pinned below the list inside the menu (e.g. the effort slider). */
+  footer?: ComponentChildren;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2023,10 +2497,11 @@ function Dropdown({
   return (
     <div class="dd" ref={ref}>
       <button class={`dd-btn ${open ? "on" : ""}`} title={title} onClick={() => setOpen(!open)}>
-        {current?.label ?? (value || title)} <span class="chev">▾</span>
+        {current?.label ?? (value || title)}
+        {badge && <span class="dd-badge"> · {badge}</span>} <span class="chev">▾</span>
       </button>
       {open && (
-        <div class="dd-menu" role="listbox">
+        <div class={`dd-menu ${footer ? "has-footer" : ""}`} role="listbox">
           {groups.map((g) => (
             <div class="dd-group">
               {g.label && <div class={`dd-label ${g.warn ? "warn" : ""}`}>{g.label}</div>}
@@ -2045,6 +2520,7 @@ function Dropdown({
               ))}
             </div>
           ))}
+          {footer && <div class="dd-footer">{footer}</div>}
         </div>
       )}
     </div>

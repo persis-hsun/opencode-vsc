@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { ModelRef, OpencodeClient } from "./client";
+import { loadAgentConfig, saveAgentConfig } from "./agentConfig";
 import { MAX_ATTACHMENT_BYTES, parseUri, resolveUris, toWire } from "./attachments";
 import type { AgentOption, Attachment, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
 import { claim, ownerOf, release } from "./ownership";
@@ -516,6 +517,30 @@ export class ChatPanel {
         void this.panel.webview.postMessage(msg);
         return;
       }
+      case "getAgentConfig": {
+        let msg: HostToWebview;
+        try {
+          if (!c) throw new Error("opencode server is not running");
+          msg = { type: "agentConfig", ...(await loadAgentConfig(c)) };
+        } catch (e: any) {
+          msg = { type: "agentConfig", error: String(e?.message ?? e) };
+        }
+        void this.panel.webview.postMessage(msg);
+        return;
+      }
+      case "saveAgentConfig": {
+        let msg: HostToWebview;
+        try {
+          if (!c) throw new Error("opencode server is not running");
+          const file = await saveAgentConfig(c, m.edits, m.removed);
+          await h.refreshCatalog();
+          msg = { type: "agentConfigSaved", path: file };
+        } catch (e: any) {
+          msg = { type: "agentConfigSaved", error: String(e?.message ?? e) };
+        }
+        void this.panel.webview.postMessage(msg);
+        return;
+      }
       case "background":
         return this.moveToBackground();
       case "cancelJob":
@@ -577,12 +602,14 @@ export class ChatPanel {
       case "openExternal":
         if (/^(https?|mailto):/i.test(m.url)) await vscode.env.openExternal(vscode.Uri.parse(m.url));
         return;
-      case "setModel":
+      case "setModel": {
+        const ref: ModelRef = { providerID: m.providerID, id: m.id, ...(m.variant ? { variant: m.variant } : {}) };
         if (c && this.sessionID) await this.assertOwner();
-        if (c && this.sessionID) await c.switchModel(this.sessionID, { providerID: m.providerID, id: m.id });
-        else this.pendingModel = { providerID: m.providerID, id: m.id };
+        if (c && this.sessionID) await c.switchModel(this.sessionID, ref);
+        else this.pendingModel = ref;
         this.schedule(0);
         return;
+      }
       case "setAgent":
         if (c && this.sessionID) await this.assertOwner();
         if (c && this.sessionID) await c.switchAgent(this.sessionID, m.id);
@@ -993,6 +1020,15 @@ async function connectIntegration(c: OpencodeClient) {
     { title: "Connect a provider", matchOnDetail: true, placeHolder: `Search ${list.length} providers… (connected ones are listed first)` },
   );
   if (!integ) return;
+  const existing = ((integ.i.connections ?? []) as any[]).map((x) => x.label ?? x.id);
+  if (existing.length) {
+    const again = await vscode.window.showWarningMessage(
+      `${integ.label} is already connected (${existing.join(", ")}). Connect another account?`,
+      { modal: true },
+      "Connect another",
+    );
+    if (again !== "Connect another") return;
+  }
   const methods = ((integ.i.methods ?? []) as any[]).filter((m) => m.type !== "env");
   const envNames = ((integ.i.methods ?? []) as any[]).filter((m) => m.type === "env").flatMap((m) => m.names);
   if (!methods.length)
@@ -1012,9 +1048,17 @@ async function connectIntegration(c: OpencodeClient) {
     await c.request("POST", `/api/integration/${id}/connect/key`, { body: { key, ...(answer ? { answer } : {}) } });
     return void vscode.window.showInformationMessage(`Connected ${integ.label}.`);
   }
-  if (method.type === "oauth" || method.type === "external") {
-    const a = await c.request<any>("POST", `/api/integration/${id}/connect/${method.type}`, { body: { methodID: method.id, ...(answer ? { answer } : {}) } });
-    const att = a.data ?? a;
+  if (method.type === "external") {
+    // Runs the external login (e.g. `claude auth login`) server-side and answers 204 when it's stored.
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Connecting ${integ.label}…` }, () =>
+      c.request("POST", `/api/integration/${id}/connect/external`, { body: { methodID: method.id, ...(answer ? { answer } : {}) } }),
+    );
+    return void vscode.window.showInformationMessage(`Connected ${integ.label}.`);
+  }
+  if (method.type === "oauth") {
+    const a = await c.request<any>("POST", `/api/integration/${id}/connect/oauth`, { body: { methodID: method.id, ...(answer ? { answer } : {}) } });
+    const att = a?.data ?? a;
+    if (!att?.attemptID) throw new Error(`Connecting ${integ.label}: the server didn't start a login attempt.`);
     if (att.url) await vscode.env.openExternal(vscode.Uri.parse(att.url));
     if (att.mode === "code" || att.paste) {
       const code = await vscode.window.showInputBox({ title: `${integ.label}: paste the code`, prompt: att.instructions, ignoreFocusOut: true });
@@ -1026,7 +1070,8 @@ async function connectIntegration(c: OpencodeClient) {
   }
   if (method.type === "command") {
     const a = await c.request<any>("POST", `/api/integration/${id}/connect/command`, { body: { methodID: method.id } });
-    const att = a.data ?? a;
+    const att = a?.data ?? a;
+    if (!att?.attemptID) throw new Error(`Connecting ${integ.label}: the server didn't start a login attempt.`);
     return pollAttempt(c, `/api/integration/${id}/connect/command/${att.attemptID}`, integ.label, (method.command ?? []).join(" "));
   }
 }
