@@ -343,10 +343,14 @@ export class SessionStore {
         break;
       case "session.execution.succeeded":
       case "session.execution.interrupted":
+        (s.info as any).outcome = e.type === "session.execution.succeeded" ? "succeeded" : "interrupted";
+        s.busy = false;
+        break;
       case "session.idle":
         s.busy = false;
         break;
       case "session.execution.failed":
+        (s.info as any).outcome = "failed";
         s.busy = false;
         this.push(s, { kind: "notice", id: e.id ?? `fail:${Date.now()}`, level: "error", text: errText(d.error) });
         break;

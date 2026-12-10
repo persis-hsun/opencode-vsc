@@ -317,6 +317,7 @@ export class ChatPanel {
       title: v?.info.title ?? wt?.name ?? "Untitled",
       agent: v?.info.agent,
       busy: !!v?.busy,
+      failed: !v?.busy && (v?.info as any)?.outcome === "failed",
       updated: v?.info.time.updated ?? 0,
       directory: v?.info.location.directory ?? "",
       branch: wt?.branch,

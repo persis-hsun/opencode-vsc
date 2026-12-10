@@ -625,7 +625,7 @@ function TreeNode({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => v
     <li class={n.busy ? "busy" : ""}>
       <div class={`onode ${root ? "root" : ""} ${n.busy ? "on" : ""}`} onClick={() => onOpen(n.id)} title={`${n.title}\n${n.directory}`}>
         <div class="onode-head">
-          <span class={`agent-dot ${n.busy ? "on" : ""}`} />
+          <span class={`agent-dot ${n.busy ? "on" : n.failed ? "failed" : ""}`} />
           <span class="onode-title">{n.title}</span>
         </div>
         <div class="onode-meta">
@@ -633,7 +633,7 @@ function TreeNode({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => v
           {n.branch && <span class="tag branch">⎇ {n.branch}</span>}
         </div>
         <div class="onode-state muted">
-          {n.busy ? "working" : "idle"}
+          {n.busy ? "working" : n.failed ? "failed" : "idle"}
           {n.updated ? ` · ${ago(n.updated)}` : ""}
         </div>
       </div>
@@ -1098,14 +1098,14 @@ function SubagentCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
   const desc = input.description ?? input.name ?? node?.title ?? (typeof input.task === "string" ? input.task.split("\n")[0] : "Subagent");
   const agent = input.agent ?? node?.agent;
   const followUp = !!input.sessionID;
-  const failed = it.status === "error";
   const working = node ? node.busy : it.status === "pending" || it.status === "running";
+  const failed = it.status === "error" || (!working && !!node?.failed);
   const state = failed ? "failed" : !sid ? "starting…" : working ? "working" : "done";
   const prompt: string | undefined = input.prompt ?? input.task;
   return (
     <div class={`subagent-card ${working ? "on" : ""} ${failed ? "failed" : ""} ${sid ? "clickable" : ""}`} onClick={() => sid && open(sid)} title={sid ? "Open the subagent's transcript" : ""}>
       <div class="sa-row">
-        <span class={`agent-dot ${working && !failed ? "on" : ""}`} />
+        <span class={`agent-dot ${failed ? "failed" : working ? "on" : ""}`} />
         <AgentsIcon />
         <span class="sa-desc">{followUp ? `Follow-up: ${desc}` : desc}</span>
         {agent && <span class="tag">{agent}</span>}

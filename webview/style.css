@@ -41,10 +41,10 @@ details[open] > summary::before { content: "▾ "; }
 .tool summary::before { flex: none; }
 .tool .title { font-family: var(--vscode-editor-font-family); font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .tool .actions { display: flex; gap: 8px; font-size: 0.85em; }
-.tool .status { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--vscode-descriptionForeground); }
-.tool.running .status, .tool.pending .status { background: var(--vscode-progressBar-background); animation: pulse 1s infinite; }
-.tool.success .status { background: var(--vscode-testing-iconPassed, #3c3); }
-.tool.error .status { background: var(--vscode-errorForeground); }
+/* Same dot as subagents (.agent-dot): glowing green while running, grey once done. */
+.tool .status { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--vscode-disabledForeground, #888); opacity: 0.7; }
+.tool.running .status, .tool.pending .status, .tool.bg-running .status { background: var(--vscode-testing-iconPassed, #3fb950); opacity: 1; animation: agent-glow 1.6s ease-out infinite; }
+.tool.error .status, .agent-dot.failed { background: var(--vscode-errorForeground); opacity: 1; animation: none; }
 .tool.error { border-left-color: var(--vscode-errorForeground); }
 
 .permission { border: 1px solid var(--vscode-inputValidation-warningBorder); background: var(--vscode-inputValidation-warningBackground); padding: 8px; border-radius: 4px; }
@@ -475,7 +475,6 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .bg-badge.running { border-color: var(--vscode-progressBar-background); color: var(--vscode-foreground); }
 .bg-badge.completed { color: var(--vscode-testing-iconPassed, #3c3); }
 .bg-badge.error, .bg-badge.cancelled { color: var(--vscode-errorForeground); }
-.tool.bg-running .status { background: var(--vscode-progressBar-background); animation: pulse 1s infinite; }
 .job-result code { font-size: 0.92em; }
 .bg-btn { font-size: 12px; padding: 2px 8px; white-space: nowrap; }
 .jobs-icon { font-size: 12px; opacity: 0.85; }

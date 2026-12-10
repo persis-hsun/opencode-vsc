@@ -143,6 +143,8 @@ export interface AgentNode {
   title: string;
   agent?: string;
   busy: boolean;
+  /** Its last run failed (Session.Info.outcome). */
+  failed?: boolean;
   updated: number;
   directory: string;
   /** Set for agents spawned into a git worktree. */
