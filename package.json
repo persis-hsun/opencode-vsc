@@ -1,6 +1,6 @@
 {
   "name": "opencode-vsc",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Claude Code-style VS Code / VSCodium UI for a local opencode server (self-hosted models, subagents, worktrees).",
   "main": "./dist/extension.js",
   "scripts": {
@@ -78,6 +78,10 @@
       {
         "command": "opencodeVsc.restartServer",
         "title": "OpenCode: Restart Server"
+      },
+      {
+        "command": "opencodeVsc.background",
+        "title": "OpenCode: Move Running Task to Background"
       },
       {
         "command": "opencodeVsc.showLog",
@@ -192,6 +196,12 @@
       }
     },
     "keybindings": [
+      {
+        "command": "opencodeVsc.background",
+        "key": "ctrl+b",
+        "mac": "cmd+b",
+        "when": "activeWebviewPanelId == 'opencodeVsc.chatPanel'"
+      },
       {
         "command": "opencodeVsc.open",
         "key": "ctrl+alt+o",

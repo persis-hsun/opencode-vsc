@@ -40,7 +40,31 @@ export type Item =
       description?: string;
       text: string;
     }
+  | {
+      /** A background job's result delivered to the session (`<background-result kind="shell">` etc.). */
+      kind: "jobResult";
+      id: string;
+      jobKind: string;
+      jobID?: string;
+      state?: string;
+      title: string;
+      text: string;
+      exit?: number;
+    }
   | { kind: "notice"; id: string; level: "info" | "error"; text: string };
+
+/** opencode 2.5 background job (GET /api/experimental/job, experimental.job.updated). */
+export interface JobView {
+  id: string;
+  kind: string;
+  sessionID: string;
+  status: "running" | "completed" | "error" | "cancelled";
+  title: string;
+  started: number;
+  completed?: number;
+  /** Subagent jobs: the child session to open. */
+  childSessionID?: string;
+}
 
 /** A file queued in the composer. `uri` is a server-side file: URL or a data: URL (pasted/dropped from outside). */
 export interface Attachment {
@@ -200,6 +224,8 @@ export type HostToWebview =
       workspaceDirs: string[];
       /** Server user's home directory, for abbreviating paths as ~. */
       home: string;
+      /** Background jobs of the tab's session and its subagents (running, and recently finished). */
+      jobs: JobView[];
     }
   | { type: "scrollTo"; id: string }
   | { type: "completions"; name: string; arg: string; items: Completion[] }
@@ -215,6 +241,9 @@ export type WebviewToHost =
   /** Resolve URIs dropped from the Explorer/editor (possibly vscode-remote:) to attachments. */
   | { type: "resolveUris"; uris: string[] }
   | { type: "getThumb"; id: string }
+  /** Move the session's running foreground tools to the background. */
+  | { type: "background" }
+  | { type: "cancelJob"; id: string }
   | { type: "slash"; name: string; args: string }
   | { type: "takeOver" }
   | { type: "viewSession"; id?: string }

@@ -17,6 +17,7 @@ type Builtin = Omit<SlashCommand, "source">;
  */
 export const BUILTIN_COMMANDS: Builtin[] = [
   { name: "agents", description: "Switch mode (build ↔ plan)", run: "ui" },
+  { name: "background", description: "Move running tools (shell commands, subagent waits) to the background", aliases: ["bg"], run: "host" },
   { name: "btw", description: "One-shot answer from the session's context without adding to the conversation", args: true, run: "host" },
   { name: "cd", description: "Change working directory", args: true, run: "host" },
   { name: "clear", description: "Clear session", run: "ui" },

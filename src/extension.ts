@@ -130,6 +130,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
       panels.scheduleAll(0);
     }),
     vscode.commands.registerCommand("opencodeVsc.showLog", () => log.show()),
+    vscode.commands.registerCommand("opencodeVsc.background", () => panels.backgroundFocused().catch((e) => vscode.window.showErrorMessage(String(e?.message ?? e)))),
     vscode.commands.registerCommand("opencodeVsc.sendPromptDoc", async (uri?: vscode.Uri) => {
       const doc = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
       if (!doc) return;

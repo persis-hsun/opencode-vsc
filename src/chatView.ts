@@ -42,6 +42,11 @@ export class ChatPanels implements vscode.Disposable {
     );
   }
 
+  /** Ctrl+B in a chat tab: background the focused tab's running tools. */
+  async backgroundFocused() {
+    await this.lastFocused?.moveToBackground();
+  }
+
   /** Session of the most recently focused tab (fallback parent for IDE tool calls). */
   activeSessionID(): string | undefined {
     return this.lastFocused?.sessionID;
@@ -255,6 +260,7 @@ export class ChatPanel {
       panelToken: this.token,
       workspaceDirs: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
       home: os.homedir(),
+      jobs: this.sessionID ? h.store.jobsFor([this.sessionID, ...descendantIDs(h.store, this.sessionID)]) : [],
     };
     void this.panel.webview.postMessage(msg);
   }
@@ -451,6 +457,15 @@ export class ChatPanel {
     await c.prompt(this.sessionID!, { text, files: files?.length ? toWire(files) : undefined, delivery: busy ? "queue" : "steer" });
   }
 
+  /** POST /session/:id/background: running shell commands and subagent waits keep going; the agent continues. */
+  async moveToBackground() {
+    const c = this.host.client();
+    if (!c || !this.sessionID) return;
+    await this.assertOwner();
+    if (!this.host.store.get(this.sessionID)?.busy) return this.notice("Nothing is running to move to the background.");
+    await c.request("POST", `/api/session/${this.sessionID}/background`);
+  }
+
   private postAttachments(r: { files: Attachment[]; errors: string[] }) {
     if (r.files.length || r.errors.length) {
       const msg: HostToWebview = { type: "attachments", files: r.files, errors: r.errors };
@@ -500,6 +515,12 @@ export class ChatPanel {
         void this.panel.webview.postMessage(msg);
         return;
       }
+      case "background":
+        return this.moveToBackground();
+      case "cancelJob":
+        await this.assertOwner();
+        if (c) await c.request("POST", `/api/experimental/job/${encodeURIComponent(m.id)}/cancel`);
+        return;
       case "resolveUris":
         return this.postAttachments(await resolveUris(m.uris.map(parseUri).filter((u): u is vscode.Uri => !!u)));
       case "takeOver":
@@ -647,6 +668,8 @@ export class ChatPanel {
         h.store.addLocalNotice(sid, text, "info");
         return;
       }
+      case "background":
+        return this.moveToBackground();
       case "cd": {
         const sid = needSession();
         if (!args) throw new Error("Usage: /cd <directory>");

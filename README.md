@@ -17,6 +17,13 @@ Open a chat tab with the status-bar **OpenCode** button, the editor title-bar ic
 
 If a session's folder isn't the folder open in VS Code (after `/cd`, or for a worktree agent), the folder is shown beside the title in the top bar.
 
+### Background tasks
+
+- While a tool is running (e.g. a long shell command or a subagent the agent is waiting on), click **⤓ Background** next to Stop, press **Ctrl+B** (Cmd+B on macOS) in the chat tab, or type `/background` (`/bg`). The work keeps running and the agent continues; it's notified with the output when the work finishes.
+- The **⚙ N running** pill under the input box (next to the subagents pill) lists the background jobs of this session and its subagents, with elapsed time and **Cancel**. Finished jobs stay listed for 10 minutes. Click a subagent job to open its transcript.
+- A backgrounded tool card shows "running in background", then "finished in background". The result arrives as a **Background shell finished** card containing the output.
+- Uses opencode's experimental job API (`/api/experimental/job`), which may change in a later opencode version.
+
 ### Attaching files and images
 
 - **📎 → Upload from this computer…:** pick files on the machine you're sitting at (your laptop, even in a Remote-SSH window). Their contents are uploaded inline.

@@ -3,7 +3,10 @@
 import * as vscode from "vscode";
 import type { OcEvent, OpencodeClient, SessionInfo } from "./client";
 import { toViews } from "./attachments";
-import type { Item, SessionSummary, SessionView } from "./protocol";
+import type { Item, JobView, SessionSummary, SessionView } from "./protocol";
+
+/** Finished jobs stay listed this long. */
+const FINISHED_JOB_TTL = 10 * 60_000;
 
 interface SessionState {
   info: SessionInfo;
@@ -21,6 +24,8 @@ export class SessionStore {
   private sessions = new Map<string, SessionState>();
   /** When this window's server last emitted an event for each session (for detecting outside changes). */
   readonly lastEventAt = new Map<string, number>();
+  /** Background jobs by id, from the job list and experimental.job.updated events. */
+  private jobs = new Map<string, JobView>();
   /** Image data of sent attachments, by AttachmentView.thumbID (served to the webview on request). */
   readonly thumbs = new Map<string, string>();
   private emitter = new vscode.EventEmitter<string>();
@@ -53,6 +58,40 @@ export class SessionStore {
     if (s) s.info = { ...s.info, ...info };
     else this.sessions.set(info.id, { info, busy: !!info.time.busy && !info.time.idle, items: [], index: new Map(), loaded: false });
     this.emitter.fire(info.id);
+  }
+
+  private upsertJob(j: any) {
+    this.jobs.set(j.id, {
+      id: j.id,
+      kind: j.kind,
+      sessionID: j.sessionID,
+      status: j.status,
+      title: j.title ?? j.command ?? j.description ?? j.kind,
+      started: j.time?.started ?? Date.now(),
+      completed: j.time?.completed,
+      childSessionID: j.childSessionID,
+    });
+  }
+
+  /** Active and unconsumed jobs of a session and its descendants (finished ones arrive as events). */
+  async loadJobs(sessionID: string) {
+    const c = this.client();
+    if (!c) return;
+    try {
+      const r = await c.request<{ data: any[] }>("GET", "/api/experimental/job", { query: { sessionID, descendants: "true" } });
+      for (const j of r.data ?? []) this.upsertJob(j);
+      this.emitter.fire(sessionID);
+    } catch {
+      // Experimental endpoint; older/newer servers may not have it.
+    }
+  }
+
+  /** Jobs owned by any of these sessions: running ones, plus recently finished ones. Newest first. */
+  jobsFor(sessionIDs: string[]): JobView[] {
+    const ids = new Set(sessionIDs);
+    const now = Date.now();
+    for (const [k, j] of this.jobs) if (j.completed && now - j.completed > FINISHED_JOB_TTL) this.jobs.delete(k);
+    return [...this.jobs.values()].filter((j) => ids.has(j.sessionID)).sort((a, b) => b.started - a.started);
   }
 
   view(id: string): SessionView | undefined {
@@ -147,6 +186,7 @@ export class SessionStore {
     s.index.clear();
     for (const m of msgs) this.applyHistory(s, m);
     await this.loadPending(s);
+    await this.loadJobs(id);
     s.loaded = true;
     this.emitter.fire(id);
   }
@@ -248,6 +288,13 @@ export class SessionStore {
       s.loaded = true; // brand new, nothing to fetch
       return;
     }
+    if (e.type === "experimental.job.updated") {
+      if (d.info?.id) {
+        this.upsertJob(d.info);
+        this.emitter.fire(d.info.sessionID);
+      }
+      return;
+    }
     if (!sid) return;
     const s = this.sessions.get(sid);
     if (!s) {
@@ -287,6 +334,9 @@ export class SessionStore {
       case "session.inbox.enqueued":
         if (d.item?.type === "user")
           this.push(s, { kind: "user", id: d.inboxID, text: d.item.payload?.text ?? "", time: e.created ?? Date.now(), files: toViews(d.item.payload?.files, d.inboxID, this.thumbs) });
+        // Background results and "moved to background" notes (history has them as synthetic messages).
+        else if (d.item?.type === "synthetic" && d.item.payload?.text)
+          this.push(s, syntheticItem(d.inboxID, d.item.payload.text, d.item.payload.description, d.item.payload.metadata));
         break;
       case "session.execution.started":
         s.busy = true;
@@ -429,10 +479,28 @@ function visibleItems(s: SessionState): Item[] {
   return formTools.size ? items.filter((i) => !(i.kind === "tool" && formTools.has(i.id))) : items;
 }
 
-/** Synthetic messages: subagent reports become result cards; anything else is a notice. */
+/** Synthetic messages: subagent reports and other background results become cards; anything else is a notice. */
 function syntheticItem(id: string, text: string, description?: string, metadata?: any): Item {
   const m = /<background-result\b([^>]*)>([\s\S]*?)(?:<\/background-result>\s*)?$/.exec(text.trim());
   const attr = (k: string) => (m ? new RegExp(`${k}="([^"]*)"`).exec(m[1])?.[1] : undefined);
+  const unescape = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  if (m && attr("kind") && attr("kind") !== "subagent") {
+    return {
+      kind: "jobResult",
+      id,
+      jobKind: attr("kind")!,
+      jobID: metadata?.jobID ?? attr("id"),
+      state: metadata?.state ?? attr("state"),
+      title: unescape(attr("command") ?? attr("title") ?? attr("description") ?? description ?? attr("kind")!),
+      text: m[2].trim(),
+      exit: typeof metadata?.exit === "number" ? metadata.exit : undefined,
+    };
+  }
+  // POST /session/:id/background tells the model what moved; show just the list.
+  if (text.startsWith("User requested that active blocking work be moved to the background")) {
+    const work = text.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+    return { kind: "notice", id, level: "info", text: `Moved to the background: ${work.join(", ") || "running tools"}` };
+  }
   const childID = metadata?.childID ?? attr("sessionID");
   if (metadata?.source === "subagent" || (m && attr("kind") === "subagent" && childID)) {
     return {

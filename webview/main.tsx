@@ -2,7 +2,7 @@ import { createContext, Fragment, render } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import "katex/dist/katex.min.css";
 import { renderMarkdown } from "./markdown";
-import type { AgentNode, Attachment, AttachmentView, Completion, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
+import type { AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
 import "./style.css";
 
 declare function acquireVsCodeApi(): { postMessage(m: WebviewToHost): void; getState(): any; setState(s: any): void };
@@ -78,6 +78,7 @@ function App() {
       if (e.data?.type !== "state") return;
       setSt(e.data);
       pathCtx = { roots: e.data.workspaceDirs, home: e.data.home };
+      jobsById = new Map(e.data.jobs.map((j) => [j.id, j]));
       // Persist the session and this tab's ownership token so both survive a window reload.
       saveState({ sessionID: e.data.active?.id, panelToken: e.data.panelToken });
     };
@@ -148,7 +149,7 @@ function App() {
         </AgentCtx.Provider>
       ) : <Welcome st={st} onPick={pickSession} />}
       {st.active && (st.ownership.state === "other" || st.ownership.state === "none") && <OwnershipBanner st={st} />}
-      <Composer st={st} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
+      <Composer st={st} onOpenAgent={openAgent} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
       {page.kind === "agents" && st.agentTree && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} />}
     </div>
@@ -440,6 +441,8 @@ function itemText(it: Item): string {
       return `${it.action} ${it.resources.join(" ")} ${it.message ?? ""}`;
     case "subagentResult":
       return `${it.description ?? ""}\n${it.text}`;
+    case "jobResult":
+      return `${it.title}\n${it.text}`;
     case "form":
       return [it.title, ...it.fields.flatMap((f) => [f.title, f.description, ...(f.options ?? []).map((o) => o.label)])].filter(Boolean).join("\n");
   }
@@ -856,6 +859,8 @@ function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
       return SUBAGENT_TOOLS.has(it.name) ? <SubagentCard it={it} /> : <ToolCard it={it} />;
     case "subagentResult":
       return <SubagentResultCard it={it} />;
+    case "jobResult":
+      return <JobResultCard it={it} />;
     case "permission":
       return (
         <div class={`permission ${it.state}`}>
@@ -1133,6 +1138,117 @@ function SubagentCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
 }
 
 /** A subagent's report arriving back in the parent: collapsed summary, expandable, links to the transcript. */
+/** Background jobs from the latest state, by id (tool cards look up their shell's job). */
+let jobsById = new Map<string, JobView>();
+
+/** A tool call that was moved to the background (its result says "running", with a shellID). */
+function isBackgrounded(it: Extract<Item, { kind: "tool" }>) {
+  return it.status === "success" && it.metadata?.status === "running" && !!it.metadata?.shellID;
+}
+function bgJob(it: Extract<Item, { kind: "tool" }>) {
+  return isBackgrounded(it) ? jobsById.get(it.metadata.shellID) : undefined;
+}
+
+function BackgroundBadge({ it }: { it: Extract<Item, { kind: "tool" }> }) {
+  if (!isBackgrounded(it)) return null;
+  const j = bgJob(it);
+  const label = !j
+    ? "background"
+    : j.status === "running"
+      ? "running in background"
+      : j.status === "completed"
+        ? "finished in background"
+        : j.status === "cancelled"
+          ? "cancelled"
+          : "failed in background";
+  return <span class={`bg-badge ${j?.status ?? ""}`} title="Moved to the background; the agent was notified when it finished">{label}</span>;
+}
+
+const JOB_ICON: Record<string, string> = { shell: "$", subagent: "◆", image: "🖼", video: "🎞", codemode: "{}" };
+
+/** A background job's result (e.g. a backgrounded shell command finishing). */
+function JobResultCard({ it }: { it: Extract<Item, { kind: "jobResult" }> }) {
+  const failed = (it.state && it.state !== "completed") || (it.exit !== undefined && it.exit !== 0);
+  return (
+    <details class={`subagent-result job-result ${failed ? "failed" : ""}`}>
+      <summary>
+        <span class="sa-ret">↩</span>
+        <span>
+          Background {it.jobKind} {failed ? (it.state === "cancelled" ? "cancelled" : "failed") : "finished"}: <code>{it.title}</code>
+        </span>
+        {it.exit !== undefined && <span class="tag">exit {it.exit}</span>}
+      </summary>
+      <div class="sa-result-body">
+        <div class="pre small">{it.text ? (it.text.length > 8000 ? it.text.slice(0, 8000) + "\n…" : it.text) : "(no output)"}</div>
+      </div>
+    </details>
+  );
+}
+
+function elapsed(ms: number) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+/** Composer-foot pill for background jobs; opens a list with elapsed time and Cancel. */
+function JobsButton({ jobs, readOnly, onOpenAgent }: { jobs: JobView[]; readOnly: boolean; onOpenAgent: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [, tick] = useState(0);
+  const running = jobs.filter((j) => j.status === "running").length;
+  useEffect(() => {
+    if (!running && !open) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [running, open]);
+  useEffect(() => {
+    if (!jobs.length) setOpen(false);
+  }, [jobs.length]);
+  if (!jobs.length) return null;
+  return (
+    <span class="dd">
+      <button
+        class={`ghost agents-btn jobs-btn ${running ? "active" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        title={`${running} background job${running === 1 ? "" : "s"} running · ${jobs.length - running} recently finished`}
+      >
+        <span class={`agent-dot ${running ? "on" : ""}`} />
+        <span class="jobs-icon">⚙</span>
+        <span class="agents-count">{running || jobs.length}</span>
+        <span class="muted agents-label">{running ? "running" : "finished"}</span>
+      </button>
+      {open && (
+        <div class="dd-menu jobs-menu" onMouseLeave={() => setOpen(false)}>
+          <div class="dd-label">Background jobs</div>
+          {jobs.map((j) => (
+            <div key={j.id} class={`job-row ${j.status}`}>
+              <span class="job-icon">{JOB_ICON[j.kind] ?? "•"}</span>
+              <span
+                class={`job-title ${j.childSessionID ? "link" : ""}`}
+                title={j.title}
+                onClick={() => {
+                  if (!j.childSessionID) return;
+                  setOpen(false);
+                  onOpenAgent(j.childSessionID);
+                }}
+              >
+                {j.title}
+              </span>
+              <span class="job-time muted">
+                {j.status === "running" ? elapsed(Date.now() - j.started) : `${j.status} · ${elapsed((j.completed ?? Date.now()) - j.started)}`}
+              </span>
+              {j.status === "running" && !readOnly && (
+                <button class="secondary job-cancel" title="Cancel this job" onClick={() => send({ type: "cancelJob", id: j.id })}>
+                  Cancel
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function SubagentResultCard({ it }: { it: Extract<Item, { kind: "subagentResult" }> }) {
   const { open } = useContext(AgentCtx);
   const failed = it.state && !["completed", "succeeded", "idle"].includes(it.state);
@@ -1167,10 +1283,11 @@ function ToolCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
   const { title, path } = toolSummary(it.name, it.input);
   const edits = ["edit", "write", "multiedit", "patch"].includes(it.name);
   return (
-    <details class={`tool ${it.status}`}>
+    <details class={`tool ${it.status} ${bgJob(it)?.status === "running" ? "bg-running" : ""}`}>
       <summary>
         <span class="status" />
         <span class="title">{title}</span>
+        <BackgroundBadge it={it} />
         {path && (
           <span class="actions">
             <a title="Open file" onClick={(e) => (e.preventDefault(), send({ type: "openFile", path }))}>open</a>
@@ -1445,7 +1562,21 @@ function toBase64(bytes: Uint8Array) {
   return btoa(bin);
 }
 
-function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAgents: () => void; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
+function Composer({
+  st,
+  onAgents,
+  onHistory,
+  onHelp,
+  onFind,
+  onOpenAgent,
+}: {
+  st: State;
+  onAgents: () => void;
+  onHistory: () => void;
+  onHelp: () => void;
+  onFind: () => void;
+  onOpenAgent: (id: string) => void;
+}) {
   const [text, setText] = useState<string>(vscode.getState()?.draft ?? "");
   const [menuSel, setMenuSel] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
@@ -1827,6 +1958,11 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
                 send({ type: "setModel", providerID: v.slice(0, i), id: v.slice(i + 1) });
               }}
             />
+            {busy && !readOnly && st.active?.items.some((i) => i.kind === "tool" && (i.status === "running" || i.status === "pending")) && (
+              <button class="ghost bg-btn" onClick={() => send({ type: "background" })} title="Move the running tools to the background and let the agent continue (Ctrl+B)">
+                ⤓ Background
+              </button>
+            )}
             {busy ? (
               <button class="send stop" onClick={() => send({ type: "interrupt" })} title="Stop (Esc)">
                 ■
@@ -1841,6 +1977,7 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
         {st.active && (
           <div class="composer-foot">
             <AgentsButton tree={st.agentTree} onClick={onAgents} />
+            <JobsButton jobs={st.jobs} readOnly={readOnly} onOpenAgent={onOpenAgent} />
             <span class="spacer" />
             <ContextLine view={st.active} limit={contextLimit(st, model)} />
           </div>
