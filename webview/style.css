@@ -72,7 +72,7 @@ body { background: var(--vscode-editor-background); }
 
 .topbar { padding: 6px 0; border-bottom: 1px solid var(--vscode-panel-border); }
 .tb-row { display: flex; align-items: center; gap: 8px; }
-.tb-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tb-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .pill { font-size: 0.75em; font-weight: normal; padding: 1px 6px; margin-right: 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 button.ghost { background: transparent; color: var(--vscode-foreground); opacity: 0.8; padding: 3px 8px; }
 button.ghost:hover, button.ghost.on { background: var(--vscode-toolbar-hoverBackground); opacity: 1; }
@@ -298,7 +298,7 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .sa-result-body { padding: 4px 14px 10px; border-top: 1px solid var(--vscode-panel-border); max-height: 480px; overflow-y: auto; }
 
 /* Editable title */
-.tb-title-input { flex: 1; min-width: 0; font: inherit; font-weight: 600; padding: 1px 4px; margin-left: -5px; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 3px; outline: none; text-overflow: ellipsis; cursor: text; }
+.tb-title-input { flex: 0 1 auto; field-sizing: content; min-width: 4ch; max-width: 100%; font: inherit; font-weight: 600; padding: 1px 4px; margin-left: -5px; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 3px; outline: none; text-overflow: ellipsis; cursor: text; }
 .tb-title-input:hover { color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-input-border, var(--vscode-panel-border)); }
 .tb-title-input:focus { color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-focusBorder); }
 
@@ -439,3 +439,33 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .composer-foot .spacer { flex: 1; }
 .composer-foot .tokens { margin-top: 0; }
 .composer-foot .agents-btn { font-size: 11px; padding: 1px 8px !important; line-height: 16px; }
+
+/* Attachments */
+.composer.dragging { border-color: var(--vscode-focusBorder); border-style: dashed; background: var(--vscode-list-dropBackground, var(--vscode-input-background)); }
+.attach-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.attach-row.sent { margin: 6px 0 0; }
+.attach-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 420px; padding: 2px 4px 2px 3px; border: 1px solid var(--vscode-panel-border); border-radius: 5px; background: var(--vscode-editor-background); font-size: 12px; }
+.attach-chip.link { cursor: pointer; }
+.attach-chip.link:hover .attach-name { text-decoration: underline; }
+.attach-chip.warn { border-color: var(--vscode-editorWarning-foreground); }
+.attach-thumb { width: 36px; height: 36px; object-fit: cover; border-radius: 3px; display: block; }
+.attach-row.sent .attach-thumb { width: 64px; height: 64px; }
+.attach-icon { font-size: 14px; line-height: 1; }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-warn { color: var(--vscode-editorWarning-foreground); }
+.attach-x { border: none; background: transparent; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 0 3px; font-size: 14px; line-height: 1; }
+.attach-x:hover { color: var(--vscode-foreground); background: transparent; }
+.attach-errors { font-size: 11px; color: var(--vscode-editorWarning-foreground); margin-bottom: 6px; }
+.attach-btn { border: none; background: transparent; cursor: pointer; padding: 2px 4px; border-radius: 4px; font-size: 14px; opacity: 0.75; }
+.attach-btn:hover:not(:disabled) { opacity: 1; background: var(--vscode-toolbar-hoverBackground); }
+.attach-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+.drop-overlay { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; pointer-events: none;
+  border: 2px dashed var(--vscode-focusBorder); background: color-mix(in srgb, var(--vscode-editor-background) 70%, transparent); font-size: 16px; }
+.attach-menu { min-width: 240px; }
+.attach-name { flex: none; max-width: 200px; }
+/* Ellipsis on the left so the end of the path (nearest the file) stays visible. */
+.attach-dir { color: var(--vscode-descriptionForeground); font-size: 11px; min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.tb-row .spacer { flex: 1; }
+/* Session folder beside the title; ellipsis on the left keeps the deepest folder visible. */
+.tb-dir { flex: 0 10 auto; min-width: 3ch; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+  font-size: 11px; color: var(--vscode-descriptionForeground); padding: 1px 6px; border: 1px solid var(--vscode-panel-border); border-radius: 10px; }

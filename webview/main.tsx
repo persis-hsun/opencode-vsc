@@ -2,7 +2,7 @@ import { createContext, Fragment, render } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import "katex/dist/katex.min.css";
 import { renderMarkdown } from "./markdown";
-import type { AgentNode, Completion, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
+import type { AgentNode, Attachment, AttachmentView, Completion, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
 import "./style.css";
 
 declare function acquireVsCodeApi(): { postMessage(m: WebviewToHost): void; getState(): any; setState(s: any): void };
@@ -77,6 +77,7 @@ function App() {
       if (e.data?.type === "openFind") return setFind((f) => f ?? { query: "", idx: 0 });
       if (e.data?.type !== "state") return;
       setSt(e.data);
+      pathCtx = { roots: e.data.workspaceDirs, home: e.data.home };
       // Persist the session and this tab's ownership token so both survive a window reload.
       saveState({ sessionID: e.data.active?.id, panelToken: e.data.panelToken });
     };
@@ -172,6 +173,8 @@ function TopBar({
       <div class="column tb-row">
       {!st.connected && <span class="dot bad" title="Not connected to opencode" />}
       <EditableTitle st={st} />
+      <SessionDir dir={st.active?.directory} />
+      <span class="spacer" />
       <HistoryDropdown st={st} open={historyOpen} setOpen={setHistoryOpen} onPick={onPick} />
       <button class="icon-btn" onClick={onNew} title="New conversation" aria-label="New conversation">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
@@ -181,6 +184,22 @@ function TopBar({
       </div>
     </div>
   );
+}
+
+/** The session's folder beside the title, when it isn't the folder open in VS Code (e.g. after /cd or in a worktree). */
+function SessionDir({ dir }: { dir?: string }) {
+  const norm = (x: string) => (x.length > 1 ? x.replace(/\/+$/, "") : x);
+  if (!dir || pathCtx.roots.some((r) => norm(r) === norm(dir))) return null;
+  return (
+    <span class="tb-dir" title={`Session folder: ${dir}${pathCtx.roots.length ? `\nOpen workspace: ${pathCtx.roots.join(", ")}` : ""}`}>
+      <bdi>{tildify(norm(dir))}</bdi>
+    </span>
+  );
+}
+
+function tildify(p: string) {
+  const h = pathCtx.home.replace(/\/+$/, "");
+  return h && (p === h || p.startsWith(h + "/")) ? "~" + p.slice(h.length) : p;
 }
 
 /** Session title in the top bar; click to rename (Enter saves, Esc cancels). */
@@ -727,6 +746,7 @@ function Transcript({
             <div class={`${cls} prompt-sticky ${it.id === stuckID ? "stuck" : ""}`}>
               <UserPrompt
                 text={it.text}
+                files={it.files}
                 onJump={() => {
                   stick.current = false;
                   document.getElementById(`it-${it.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -743,7 +763,7 @@ function Transcript({
 }
 
 /** A user prompt: long ones are clamped with an Expand button on hover; clicking elsewhere jumps to it. */
-function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
+function UserPrompt({ text, files, onJump }: { text: string; files?: AttachmentView[]; onJump: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -782,6 +802,7 @@ function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
       <div class="prompt-text" ref={ref}>
         {text}
       </div>
+      {files?.length ? <SentAttachments files={files} /> : null}
       <div class="prompt-actions">
       <button
         class="prompt-btn"
@@ -816,7 +837,12 @@ function UserPrompt({ text, onJump }: { text: string; onJump: () => void }) {
 function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
   switch (it.kind) {
     case "user":
-      return <div class="msg user">{it.text}</div>;
+      return (
+        <div class="msg user">
+          {it.text}
+          {it.files?.length ? <SentAttachments files={it.files} /> : null}
+        </div>
+      );
     case "text":
       return <div class="msg assistant"><Markdown text={it.text} /></div>;
     case "reasoning":
@@ -1290,18 +1316,229 @@ function ContextLine({ view, limit }: { view: SessionView; limit?: number }) {
   );
 }
 
+/** Attachments on a sent prompt: image thumbnails or file chips (file ones open on click). */
+/** Workspace folders and home dir from the latest state, for attachment path labels. */
+let pathCtx: { roots: string[]; home: string } = { roots: [], home: "" };
+
+/** Folder of a server path, ~-abbreviated, when it's outside every open workspace folder; else undefined. */
+function outsideDir(p?: string): string | undefined {
+  if (!p) return undefined;
+  const norm = (x: string) => (x.length > 1 ? x.replace(/\/+$/, "") : x);
+  const full = norm(p);
+  if (pathCtx.roots.some((r) => full === norm(r) || full.startsWith(norm(r) + "/"))) return undefined;
+  return tildify(full.slice(0, full.lastIndexOf("/")) || "/");
+}
+
+function filePath(uri: string): string | undefined {
+  if (!uri.startsWith("file:")) return undefined;
+  try {
+    return decodeURIComponent(new URL(uri).pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Muted folder label beside a chip for files outside the open workspace. */
+function AttachDir({ path }: { path?: string }) {
+  const dir = outsideDir(path);
+  return dir ? (
+    <span class="attach-dir" title={`Outside the open workspace: ${path}`}>
+      <bdi>{dir}/</bdi>
+    </span>
+  ) : null;
+}
+
+function SentAttachments({ files }: { files: AttachmentView[] }) {
+  return (
+    <div class="attach-row sent">
+      {files.map((f, i) => (
+        <span
+          key={i}
+          class={`attach-chip ${f.path ? "link" : ""}`}
+          title={f.path ?? f.name}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (f.path && !isDir(f.mime)) send({ type: "openFile", path: f.path });
+          }}
+        >
+          <Thumb view={f} />
+          <span class="attach-name">{f.name}</span>
+          <AttachDir path={f.path} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Sent-image data, fetched from the host once per image (kept out of the per-token state). */
+const thumbCache = new Map<string, string | null>();
+const thumbWaiters = new Map<string, Set<() => void>>();
+window.addEventListener("message", (e: MessageEvent<HostToWebview>) => {
+  if (e.data?.type !== "thumb") return;
+  thumbCache.set(e.data.id, e.data.uri ?? null);
+  thumbWaiters.get(e.data.id)?.forEach((f) => f());
+  thumbWaiters.delete(e.data.id);
+});
+
+function Thumb({ view }: { view: AttachmentView }) {
+  const id = view.thumbID;
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (!id || thumbCache.has(id)) return;
+    const done = () => rerender((n) => n + 1);
+    const waiting = thumbWaiters.get(id);
+    if (waiting) waiting.add(done);
+    else {
+      thumbWaiters.set(id, new Set([done]));
+      send({ type: "getThumb", id });
+    }
+    return () => thumbWaiters.get(id)?.delete(done);
+  }, [id]);
+  const uri = id ? thumbCache.get(id) : undefined;
+  return uri ? <img class="attach-thumb" src={uri} alt="" /> : <span class="attach-icon">{attachIcon(view.mime)}</span>;
+}
+
+const isDir = (mime: string) => mime === "inode/directory" || mime === "application/x-directory";
+
+function attachIcon(mime: string) {
+  if (isDir(mime)) return "📁";
+  if (mime.startsWith("image/")) return "🖼";
+  if (mime === "application/pdf") return "📕";
+  return "📄";
+}
+
+const MAX_ATTACH = 20 * 1024 * 1024;
+
+function fmtSize(n?: number) {
+  if (n === undefined) return "";
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
+/** Read files that came from outside VS Code (clipboard, OS drag) into data: URL attachments. */
+function readFiles(list: File[]): Promise<{ files: Attachment[]; errors: string[] }> {
+  const errors: string[] = [];
+  const ok = list.filter((f) => {
+    if (f.size > MAX_ATTACH) errors.push(`${f.name || "file"}: ${fmtSize(f.size)} is over the 20 MB limit.`);
+    return f.size <= MAX_ATTACH;
+  });
+  return Promise.all(
+    ok.map(async (f, i): Promise<Attachment | null> => {
+      try {
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        // Browsers leave the type empty for source files etc.: call it text unless it has NUL bytes.
+        const mime = f.type || (bytes.subarray(0, 8192).includes(0) ? "application/octet-stream" : "text/plain");
+        const ext = mime.split("/")[1]?.replace(/\W.*$/, "") || "bin";
+        // Pasted screenshots are all called "image.png"; give them distinct names.
+        const name = f.name && f.name !== "image.png" ? f.name : `pasted-${Date.now().toString(36)}${i ? "-" + i : ""}.${ext}`;
+        return { name, mime, uri: `data:${mime};base64,${toBase64(bytes)}`, size: f.size };
+      } catch {
+        errors.push(`${f.name || "file"}: could not be read.`);
+        return null;
+      }
+    }),
+  ).then((files) => ({ files: files.filter((f): f is Attachment => !!f), errors }));
+}
+
+function toBase64(bytes: Uint8Array) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAgents: () => void; onHistory: () => void; onHelp: () => void; onFind: () => void }) {
   const [text, setText] = useState<string>(vscode.getState()?.draft ?? "");
   const [menuSel, setMenuSel] = useState(0);
   const [menuClosed, setMenuClosed] = useState(false);
   const [openDD, setOpenDD] = useState<"model" | null>(null);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [attachErr, setAttachErr] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
+  const addFiles = (r: { files: Attachment[]; errors?: string[] }) => {
+    setFiles((cur) => [...cur, ...r.files.filter((f) => !cur.some((c) => c.uri === f.uri))]);
+    setAttachErr(r.errors ?? []);
+    ta.current?.focus();
+  };
+  useEffect(() => {
+    const on = (e: MessageEvent<HostToWebview>) => e.data?.type === "attachments" && addFiles(e.data);
+    window.addEventListener("message", on);
+    return () => window.removeEventListener("message", on);
+  }, []);
+  const onPaste = (e: ClipboardEvent) => {
+    const list = Array.from(e.clipboardData?.files ?? []);
+    if (!list.length) return; // plain text paste
+    e.preventDefault();
+    void readFiles(list).then(addFiles);
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    // Files from the OS (e.g. your laptop in an SSH window) come with their bytes; their paths are on
+    // the client machine and mean nothing to the server, so upload the bytes.
+    const list = Array.from(dt.files ?? []);
+    if (list.length) return void readFiles(list).then(addFiles);
+    // From VS Code's Explorer/editor tabs: no bytes, but server-side URIs the host can resolve.
+    const uriList = dt.getData("application/vnd.code.uri-list") || dt.getData("text/uri-list");
+    const uris = uriList.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    if (uris.length) send({ type: "resolveUris", uris });
+  };
   const busy = st.active?.busy;
   // "checking" (tab still claiming the session) blocks sending but shouldn't look read-only.
   const checking = !!st.active && st.ownership.state === "checking";
   const readOnly = !!st.active && st.ownership.state !== "owner" && !checking;
   const model = st.active?.model ?? st.defaultModel;
+  const modelInput = st.models.find((m) => m.providerID === model?.providerID && m.id === model?.id)?.input;
+  const noImages = !!modelInput && !modelInput.includes("image");
   useEffect(() => ta.current?.focus(), [st.active?.id]);
+  // Accept drops anywhere in the panel, not just on the input box.
+  const dropRef = useRef({ onDrop, readOnly });
+  dropRef.current = { onDrop, readOnly };
+  useEffect(() => {
+    let depth = 0;
+    const isFiles = (e: DragEvent) => !!e.dataTransfer?.types.some((t) => t === "Files" || t.includes("uri-list"));
+    const enter = (e: DragEvent) => {
+      if (!isFiles(e) || dropRef.current.readOnly) return;
+      depth++;
+      setDragging(true);
+    };
+    const over = (e: DragEvent) => {
+      if (!isFiles(e) || dropRef.current.readOnly) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    };
+    const leave = () => {
+      if (--depth <= 0) {
+        depth = 0;
+        setDragging(false);
+      }
+    };
+    const drop = (e: DragEvent) => {
+      depth = 0;
+      setDragging(false);
+      if (!isFiles(e) || dropRef.current.readOnly) return;
+      dropRef.current.onDrop(e);
+    };
+    const end = () => {
+      depth = 0;
+      setDragging(false);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("dragend", end);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("dragend", end);
+    };
+  }, []);
+  const [attachMenu, setAttachMenu] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   // Mode (primary agent), cycled with Shift+Tab like Claude Code. The optimistic value makes the
   // switch feel instant; it's dropped once the host's state agrees.
@@ -1400,20 +1637,66 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
 
   const submit = () => {
     const t = text.trim();
-    if (!t) return;
+    if (!t && !files.length) return;
     const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(t);
     const cmd = m && st.commands.find((c) => c.name === m[1] || c.aliases?.includes(m[1]));
     if (cmd) return runCommand(cmd, m![2] ?? "");
     if (readOnly || checking) return; // the banner explains; slash commands above still work
-    send({ type: "send", text: t });
+    send({ type: "send", text: t, files: files.length ? files : undefined });
     setDraft("");
+    setFiles([]);
+    setAttachErr([]);
   };
   return (
     <div class="composer-wrap">
       <div class="column">
-        <div class={`composer ${busy ? "busy" : ""}`}>
+        {dragging && <div class="drop-overlay">Drop to attach</div>}
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const el = e.currentTarget;
+            const list = Array.from(el.files ?? []);
+            el.value = "";
+            if (list.length) void readFiles(list).then(addFiles);
+          }}
+        />
+        <div class={`composer ${busy ? "busy" : ""} ${dragging ? "dragging" : ""}`}>
           {matches.length > 0 && <SlashMenu items={matches} sel={sel} onHover={setMenuSel} onPick={choose} />}
           {argItems.length > 0 && <ArgMenu items={argItems} sel={argSel} onHover={setMenuSel} onPick={pickArg} />}
+          {files.length > 0 && (
+            <div class="attach-row">
+              {files.map((f) => {
+                const img = f.mime.startsWith("image/");
+                const warn = img && noImages;
+                return (
+                  <span
+                    key={f.uri}
+                    class={`attach-chip ${warn ? "warn" : ""}`}
+                    title={`${f.uri.startsWith("data:") ? f.name : decodeURIComponent(f.uri.replace(/^file:\/\//, ""))}${f.size !== undefined ? ` · ${fmtSize(f.size)}` : ""}${warn ? "\nThe selected model doesn't accept images." : ""}`}
+                  >
+                    {img && f.uri.startsWith("data:") ? <img class="attach-thumb" src={f.uri} alt="" /> : <span class="attach-icon">{attachIcon(f.mime)}</span>}
+                    <span class="attach-name">{f.name}</span>
+                    <AttachDir path={filePath(f.uri)} />
+                    {warn && <span class="attach-warn">⚠</span>}
+                    <button class="attach-x" title="Remove" onClick={() => setFiles((cur) => cur.filter((c) => c.uri !== f.uri))}>
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+          {(attachErr.length > 0 || (noImages && files.some((f) => f.mime.startsWith("image/")))) && (
+            <div class="attach-errors">
+              {attachErr.map((e, i) => (
+                <div key={i}>{e}</div>
+              ))}
+              {noImages && files.some((f) => f.mime.startsWith("image/")) && <div>⚠ {model?.id} doesn't accept image input; images may be dropped or rejected.</div>}
+            </div>
+          )}
           <textarea
             ref={ta}
             rows={1}
@@ -1425,6 +1708,7 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
                   : "Ask OpenCode to change, explain or fix something…  ( / for commands)"
             }
             value={text}
+            onPaste={onPaste}
             onInput={(e) => {
               setDraft((e.target as HTMLTextAreaElement).value);
               setMenuSel(0);
@@ -1495,6 +1779,40 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
               <span class="muted"> (shift+tab to cycle)</span>
             </span>
             <span class="spacer" />
+            <span class="dd">
+              <button
+                class="attach-btn"
+                disabled={readOnly}
+                title="Attach files (or paste an image, or hold Shift while dropping files here)"
+                onClick={() => setAttachMenu((o) => !o)}
+              >
+                📎
+              </button>
+              {attachMenu && (
+                <div class="dd-menu attach-menu" onMouseLeave={() => setAttachMenu(false)}>
+                  <div
+                    class="dd-item"
+                    title="Pick files on the machine you're sitting at; their contents are uploaded (max 20 MB each)"
+                    onClick={() => {
+                      setAttachMenu(false);
+                      fileInput.current?.click();
+                    }}
+                  >
+                    Upload from this computer…
+                  </div>
+                  <div
+                    class="dd-item"
+                    title="Pick files or folders where the opencode server runs (the workspace, also over SSH)"
+                    onClick={() => {
+                      setAttachMenu(false);
+                      send({ type: "pickFiles" });
+                    }}
+                  >
+                    Attach from workspace / server…
+                  </div>
+                </div>
+              )}
+            </span>
             <Dropdown
               open={openDD === "model"}
               setOpen={(o) => setOpenDD(o ? "model" : null)}
@@ -1514,7 +1832,7 @@ function Composer({ st, onAgents, onHistory, onHelp, onFind }: { st: State; onAg
                 ■
               </button>
             ) : (
-              <button class="send" disabled={!text.trim() || ((readOnly || checking) && !text.trim().startsWith("/"))} onClick={submit} title="Send (Enter)">
+              <button class="send" disabled={(!text.trim() && !files.length) || ((readOnly || checking) && !text.trim().startsWith("/"))} onClick={submit} title="Send (Enter)">
                 ↑
               </button>
             )}

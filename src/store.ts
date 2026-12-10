@@ -2,6 +2,7 @@
 // transcripts that the webview renders.
 import * as vscode from "vscode";
 import type { OcEvent, OpencodeClient, SessionInfo } from "./client";
+import { toViews } from "./attachments";
 import type { Item, SessionSummary, SessionView } from "./protocol";
 
 interface SessionState {
@@ -20,6 +21,8 @@ export class SessionStore {
   private sessions = new Map<string, SessionState>();
   /** When this window's server last emitted an event for each session (for detecting outside changes). */
   readonly lastEventAt = new Map<string, number>();
+  /** Image data of sent attachments, by AttachmentView.thumbID (served to the webview on request). */
+  readonly thumbs = new Map<string, string>();
   private emitter = new vscode.EventEmitter<string>();
   /** Fires with the sessionID that changed. */
   readonly onDidChange = this.emitter.event;
@@ -150,7 +153,7 @@ export class SessionStore {
 
   private applyHistory(s: SessionState, m: any) {
     if (m.type === "user") {
-      this.push(s, { kind: "user", id: m.id, text: m.text ?? "", time: m.time?.created ?? 0 });
+      this.push(s, { kind: "user", id: m.id, text: m.text ?? "", time: m.time?.created ?? 0, files: toViews(m.files, m.id, this.thumbs) });
     } else if (m.type === "assistant") {
       const ctx = contextOf(m.tokens);
       if (ctx) s.context = ctx;
@@ -283,7 +286,7 @@ export class SessionStore {
         break;
       case "session.inbox.enqueued":
         if (d.item?.type === "user")
-          this.push(s, { kind: "user", id: d.inboxID, text: d.item.payload?.text ?? "", time: e.created ?? Date.now() });
+          this.push(s, { kind: "user", id: d.inboxID, text: d.item.payload?.text ?? "", time: e.created ?? Date.now(), files: toViews(d.item.payload?.files, d.inboxID, this.thumbs) });
         break;
       case "session.execution.started":
         s.busy = true;

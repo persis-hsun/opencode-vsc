@@ -15,6 +15,19 @@ A Claude Code–style VS Code / VSCodium extension that uses a local **opencode*
 
 Open a chat tab with the status-bar **OpenCode** button, the editor title-bar icon, `Ctrl+Alt+O`, or **OpenCode: Open Chat in New Tab** from the command palette. Each tab is its own conversation. Worktree agents are listed under **Source Control → OpenCode Agents & Worktrees**.
 
+If a session's folder isn't the folder open in VS Code (after `/cd`, or for a worktree agent), the folder is shown beside the title in the top bar.
+
+### Attaching files and images
+
+- **📎 → Upload from this computer…:** pick files on the machine you're sitting at (your laptop, even in a Remote-SSH window). Their contents are uploaded inline.
+- **📎 → Attach from workspace / server…:** pick files or folders where the opencode server runs. They're sent as `file:` URIs and the server reads them itself.
+- **Paste** an image (e.g. a screenshot) into the input box.
+- **Drag and drop:** hold **Shift** while dropping anywhere on the chat panel (without Shift, VS Code takes the drop and opens the file instead). A "Drop to attach" overlay shows the drop is being received. Files from your OS file manager are uploaded; files from the Explorer are attached by path.
+- An attachment is attached only if a chip shows above the input. Files outside the open workspace show their folder (e.g. `~/notes/`) beside the chip.
+- Each attachment is limited to 20 MB. Folders are sent as a listing.
+- If the selected model's `capabilities.input` doesn't include `image`, image attachments are flagged with ⚠.
+- Sent attachments appear on the prompt. Click a file to open it.
+
 ## How it works
 
 ```
@@ -118,7 +131,7 @@ The webview UI has not yet been tested by hand.
 
 1. **Hardening:** check the UI by hand, render history tool parts, handle reconnects after a server restart.
 2. **Review UX:** inline diff decorations per edit (from `session.tool.success` metadata or the `/diff` patch), accept/revert per turn via `session.revert.*`, a checkpoint timeline.
-3. **Composer:** `@file` and `@agent` mentions, slash commands from `/api/command`, image paste, a queued-message indicator.
+3. **Composer:** `@file` and `@agent` mentions, slash commands from `/api/command`, a queued-message indicator.
 4. **Agents:** per-agent token and cost display, auto-commit on finish, a merge-conflict helper.
 5. **Policy:** disable opencode's hosted `opencode/*` free models when code must stay on-prem (see below), and a team LiteLLM gateway with per-user keys.
 

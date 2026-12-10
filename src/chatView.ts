@@ -4,7 +4,8 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { ModelRef, OpencodeClient } from "./client";
-import type { AgentOption, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
+import { MAX_ATTACHMENT_BYTES, parseUri, resolveUris, toWire } from "./attachments";
+import type { AgentOption, Attachment, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
 import { claim, ownerOf, release } from "./ownership";
 import type { AgentNode, Ownership } from "./protocol";
 import { completeArgs, mergeCommands } from "./slash";
@@ -101,7 +102,7 @@ export class ChatPanels implements vscode.Disposable {
     this.commands = mergeCommands(serverCmds);
     this.models = models
       .filter((m) => m.enabled !== false && (m.type ?? "chat") === "chat" && !/embed|bge-|rerank/i.test(`${m.id} ${m.modelID ?? ""}`))
-      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: m.limit?.context || undefined }));
+      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: m.limit?.context || undefined, input: m.capabilities?.input }));
     this.agents = agents.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name ?? a.id, mode: a.mode, description: a.description }));
     this.defaultModel = def ? { providerID: def.providerID, id: def.id } : undefined;
     this.scheduleAll(0);
@@ -252,6 +253,8 @@ export class ChatPanel {
       agentTree: this.sessionID ? this.agentTree(this.sessionID) : undefined,
       viewing: this.viewID ? h.store.view(this.viewID) : undefined,
       panelToken: this.token,
+      workspaceDirs: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+      home: os.homedir(),
     };
     void this.panel.webview.postMessage(msg);
   }
@@ -436,14 +439,23 @@ export class ChatPanel {
   }
 
   /** Send a prompt from this tab (also used by "/editor"). */
-  async sendText(text: string) {
+  async sendText(text: string, files?: Attachment[]) {
     const c = this.host.client();
     if (!c) throw new Error("opencode server is not running");
+    const tooBig = files?.find((f) => (f.size ?? (f.uri.startsWith("data:") ? f.uri.length * 0.75 : 0)) > MAX_ATTACHMENT_BYTES);
+    if (tooBig) throw new Error(`${tooBig.name} is over the 20 MB attachment limit.`);
     if (!this.sessionID) {
       await this.ensureSession(text);
     } else await this.assertOwner();
     const busy = this.host.store.get(this.sessionID!)?.busy;
-    await c.prompt(this.sessionID!, { text, delivery: busy ? "queue" : "steer" });
+    await c.prompt(this.sessionID!, { text, files: files?.length ? toWire(files) : undefined, delivery: busy ? "queue" : "steer" });
+  }
+
+  private postAttachments(r: { files: Attachment[]; errors: string[] }) {
+    if (r.files.length || r.errors.length) {
+      const msg: HostToWebview = { type: "attachments", files: r.files, errors: r.errors };
+      void this.panel.webview.postMessage(msg);
+    }
   }
 
   private configuredModel() {
@@ -469,7 +481,27 @@ export class ChatPanel {
       case "selectSession":
         return this.selectSession(m.id);
       case "send":
-        return this.sendText(m.text);
+        return this.sendText(m.text, m.files);
+      case "pickFiles": {
+        const root = (this.sessionID && h.store.view(this.sessionID)?.directory) || c?.directory;
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: true,
+          canSelectFiles: true,
+          canSelectFolders: true,
+          openLabel: "Attach",
+          title: "Attach files to the prompt",
+          defaultUri: root ? vscode.Uri.file(root) : vscode.workspace.workspaceFolders?.[0]?.uri,
+        });
+        if (picked?.length) this.postAttachments(await resolveUris(picked));
+        return;
+      }
+      case "getThumb": {
+        const msg: HostToWebview = { type: "thumb", id: m.id, uri: h.store.thumbs.get(m.id) };
+        void this.panel.webview.postMessage(msg);
+        return;
+      }
+      case "resolveUris":
+        return this.postAttachments(await resolveUris(m.uris.map(parseUri).filter((u): u is vscode.Uri => !!u)));
       case "takeOver":
         return this.takeOver();
       case "viewSession":

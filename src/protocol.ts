@@ -3,7 +3,7 @@
 export type ToolStatus = "pending" | "running" | "success" | "error";
 
 export type Item =
-  | { kind: "user"; id: string; text: string; time: number }
+  | { kind: "user"; id: string; text: string; time: number; files?: AttachmentView[] }
   | { kind: "text"; id: string; text: string; streaming: boolean }
   | { kind: "reasoning"; id: string; text: string; streaming: boolean }
   | {
@@ -41,6 +41,22 @@ export type Item =
       text: string;
     }
   | { kind: "notice"; id: string; level: "info" | "error"; text: string };
+
+/** A file queued in the composer. `uri` is a server-side file: URL or a data: URL (pasted/dropped from outside). */
+export interface Attachment {
+  name: string;
+  mime: string;
+  uri: string;
+  size?: number;
+}
+
+/** An attachment shown on a sent message. Images have a `thumbID`; fetch the data with "getThumb". */
+export interface AttachmentView {
+  name: string;
+  mime: string;
+  path?: string;
+  thumbID?: string;
+}
 
 /** opencode 2.5 Form.Field (the question tool sends string/multiselect fields with options). */
 export interface FormOption {
@@ -118,6 +134,8 @@ export interface ModelOption {
   variants: string[];
   /** Context window in tokens, when the catalog knows it. */
   context?: number;
+  /** Input modalities (e.g. ["text", "image"]), when the catalog knows them. */
+  input?: string[];
 }
 
 export interface Ownership {
@@ -178,14 +196,25 @@ export type HostToWebview =
       pendingAgent?: string;
       /** This tab's endpoint token; the webview persists it so ownership survives reloads. */
       panelToken: string;
+      /** Open workspace folders (server paths), to flag attachments from elsewhere. */
+      workspaceDirs: string[];
+      /** Server user's home directory, for abbreviating paths as ~. */
+      home: string;
     }
   | { type: "scrollTo"; id: string }
   | { type: "completions"; name: string; arg: string; items: Completion[] }
-  | { type: "openFind" };
+  | { type: "openFind" }
+  | { type: "attachments"; files: Attachment[]; errors?: string[] }
+  | { type: "thumb"; id: string; uri?: string };
 
 export type WebviewToHost =
   | { type: "ready" }
-  | { type: "send"; text: string }
+  | { type: "send"; text: string; files?: Attachment[] }
+  /** Open the host's file picker; replies with "attachments". */
+  | { type: "pickFiles" }
+  /** Resolve URIs dropped from the Explorer/editor (possibly vscode-remote:) to attachments. */
+  | { type: "resolveUris"; uris: string[] }
+  | { type: "getThumb"; id: string }
   | { type: "slash"; name: string; args: string }
   | { type: "takeOver" }
   | { type: "viewSession"; id?: string }
