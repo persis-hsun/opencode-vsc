@@ -22,6 +22,9 @@ interface SessionState {
   compacting?: string;
 }
 
+/** How many background requests (context sizes, subagent listings) run at once. */
+const BACKGROUND_CONCURRENCY = 2;
+
 export class SessionStore {
   private sessions = new Map<string, SessionState>();
   /** When this window's server last emitted an event for each session (for detecting outside changes). */
@@ -58,7 +61,7 @@ export class SessionStore {
   upsertInfo(info: SessionInfo) {
     const s = this.sessions.get(info.id);
     if (s) s.info = { ...s.info, ...info };
-    else this.sessions.set(info.id, { info, busy: !!info.time.busy && !info.time.idle, items: [], index: new Map(), loaded: false });
+    else this.sessions.set(info.id, { info, busy: (info.time.busy ?? 0) > (info.time.idle ?? 0), items: [], index: new Map(), loaded: false });
     this.emitter.fire(info.id);
   }
 
@@ -152,7 +155,7 @@ export class SessionStore {
     let frontier = [rootID];
     for (let depth = 0; depth < 8 && frontier.length; depth++) {
       const lists = await Promise.all(
-        frontier.map((id) => c.listSessions({ parentID: id, limit: 200 }, null).catch(() => [] as SessionInfo[])),
+        frontier.map((id) => this.background(() => c.listSessions({ parentID: id, limit: 200 }, null)).then((l) => l ?? [])),
       );
       frontier = [];
       for (const info of lists.flat()) {
@@ -161,6 +164,35 @@ export class SessionStore {
         if (!this.sessions.has(info.id)) this.upsertInfo(info);
         frontier.push(info.id);
       }
+    }
+  }
+
+  /**
+   * Clear "working" on sessions whose run died with an earlier server (window reload, extension
+   * install, crash). opencode leaves those marked busy with nothing running them, so they would show
+   * "Working…" forever and Stop can't end them. Only call this for sessions this window drives:
+   * a session missing here may be running on another window's server.
+   */
+  async reconcileBusy(ids: Iterable<string>): Promise<void> {
+    const c = this.client();
+    if (!c) return;
+    const stale = [...ids].filter((id) => this.sessions.get(id)?.busy);
+    if (!stale.length) return;
+    const asked = Date.now();
+    const active = await c.activeSessions().catch(() => undefined);
+    if (!active) return;
+    for (const id of stale) {
+      const s = this.sessions.get(id);
+      // Skip anything that had an event around the request (a run that just started may not be listed yet).
+      if (!s?.busy || active.has(id) || (this.lastEventAt.get(id) ?? 0) > asked - 5000) continue;
+      s.busy = false;
+      for (const it of s.items) {
+        if ((it.kind === "text" || it.kind === "reasoning") && it.streaming) it.streaming = false;
+        if (it.kind === "tool" && (it.status === "running" || it.status === "pending")) Object.assign(it, { status: "error", error: it.error ?? "Interrupted (the opencode server stopped)" });
+      }
+      (s.info as any).outcome = "interrupted";
+      this.push(s, { kind: "notice", id: `stale:${id}:${s.info.time.busy}`, level: "info", text: "This run ended when the opencode server stopped (window reload or update). Send a message to continue." });
+      this.emitter.fire(id);
     }
   }
 
@@ -183,6 +215,42 @@ export class SessionStore {
   /** Load history once (subsequent updates come from events). */
   /** History loads in flight, so a session is never fetched twice at once. */
   private loading = new Map<string, Promise<void>>();
+
+  /**
+   * Low-priority work (context sizes, subagent listings) runs a couple of requests at a time and
+   * pauses while a transcript the user opened is loading, so a large subagent tree never makes
+   * opening one subagent wait behind requests for all the others.
+   */
+  private bg = { queue: [] as (() => Promise<void>)[], running: 0, paused: 0 };
+
+  background<T>(job: () => Promise<T>): Promise<T | undefined> {
+    return new Promise((resolve) => {
+      this.bg.queue.push(() => job().then(resolve, () => resolve(undefined)));
+      this.pump();
+    });
+  }
+
+  private pump() {
+    while (!this.bg.paused && this.bg.running < BACKGROUND_CONCURRENCY && this.bg.queue.length) {
+      const job = this.bg.queue.shift()!;
+      this.bg.running++;
+      void job().finally(() => {
+        this.bg.running--;
+        this.pump();
+      });
+    }
+  }
+
+  /** Load a transcript the user is opening, ahead of any background work. */
+  async open(id: string): Promise<void> {
+    this.bg.paused++;
+    try {
+      await this.ensureLoaded(id);
+    } finally {
+      this.bg.paused--;
+      this.pump();
+    }
+  }
 
   ensureLoaded(id: string): Promise<void> {
     if (this.sessions.get(id)?.loaded) return Promise.resolve();

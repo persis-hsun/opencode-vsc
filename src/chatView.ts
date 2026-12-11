@@ -6,10 +6,11 @@ import * as vscode from "vscode";
 import type { ModelRef, OpencodeClient } from "./client";
 import { loadAgentConfig, saveAgentConfig } from "./agentConfig";
 import { MAX_ATTACHMENT_BYTES, parseUri, resolveUris, toWire } from "./attachments";
-import type { AgentOption, Attachment, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
+import type { AgentOption, Attachment, HostToWebview, ModelOption, StateMessage, SlashCommand, WebviewToHost } from "./protocol";
 import { claim, ownerOf, release } from "./ownership";
 import type { Ownership } from "./protocol";
 import { buildAgentTree, descendantIDs } from "./agentTree";
+import { StateEncoder } from "./stateDelta";
 import { completeArgs, mergeCommands } from "./slash";
 import type { SessionStore } from "./store";
 import type { WorktreeAgents } from "./worktrees";
@@ -40,7 +41,10 @@ export class ChatPanels implements vscode.Disposable {
     readonly ensureServer: () => Promise<void>,
   ) {
     this.disposables.push(
-      store.onDidChange(() => this.scheduleAll()),
+      // Each tab updates as fast as the change matters to it (see ChatPanel.sessionChanged).
+      store.onDidChange((id) => {
+        for (const p of this.panels) p.sessionChanged(id);
+      }),
     );
   }
 
@@ -164,6 +168,7 @@ const READ_ONLY_COMMANDS = new Set([
 
 export class ChatPanel {
   private pending?: NodeJS.Timeout;
+  private pendingDue = 0;
   readonly token: string;
   ownership: Ownership = { state: "none" };
   private pendingAgent?: string;
@@ -177,6 +182,8 @@ export class ChatPanel {
   private lastSeenUpdated?: number;
   private lastOwnWrite = 0;
   private polling = false;
+  private lastReconcile = 0;
+  private encoder = new StateEncoder();
 
   constructor(
     private host: ChatPanels,
@@ -234,11 +241,36 @@ export class ChatPanel {
   }
 
   schedule(delay = 40) {
-    if (this.pending) return;
+    const due = Date.now() + delay;
+    // A pending later update is replaced by a sooner one (never the other way round).
+    if (this.pending && this.pendingDue <= due) return;
+    if (this.pending) clearTimeout(this.pending);
+    this.pendingDue = due;
     this.pending = setTimeout(() => {
       this.pending = undefined;
       this.post();
     }, delay);
+  }
+
+  /**
+   * A session changed. Re-sending this tab's state costs the whole transcript, so only its own
+   * conversation and the subagent page it shows update at full speed; its subagents (diagram,
+   * status lights, jobs) a few times a second; unrelated sessions (the history list) once a second.
+   * Without this, many streaming subagents kept every tab busy re-sending and delayed opening one.
+   */
+  sessionChanged(id: string | undefined) {
+    if (!id || id === this.sessionID || id === this.viewID) return this.schedule(40);
+    if (this.sessionID && this.isBelow(id, this.sessionID)) return this.schedule(250);
+    this.schedule(1000);
+  }
+
+  private isBelow(id: string, root: string): boolean {
+    let cur = this.host.store.get(id)?.info.parentID;
+    for (let i = 0; cur && i < 16; i++) {
+      if (cur === root) return true;
+      cur = this.host.store.get(cur)?.info.parentID;
+    }
+    return false;
   }
 
   private post() {
@@ -246,7 +278,7 @@ export class ChatPanel {
     const active = this.sessionID ? h.store.view(this.sessionID) : undefined;
     this.panel.title = active ? truncate(active.title, 30) : "OpenCode";
     this.setTabStatus(this.computeTabStatus());
-    const msg: HostToWebview = {
+    const msg: StateMessage = {
       type: "state",
       connected: h.connected,
       serverVersion: h.serverVersion,
@@ -266,7 +298,11 @@ export class ChatPanel {
       home: os.homedir(),
       jobs: this.sessionID ? h.store.jobsFor([this.sessionID, ...descendantIDs(h.store, this.sessionID)]) : [],
     };
-    void this.panel.webview.postMessage(msg);
+    // Only what changed since the last message; if one isn't delivered, start over with a full one.
+    void this.panel.webview.postMessage(this.encoder.encode(msg)).then(
+      (ok) => ok || this.encoder.reset(),
+      () => this.encoder.reset(),
+    );
   }
 
   showsSession(id: string) {
@@ -319,7 +355,7 @@ export class ChatPanel {
     this.schedule(0);
     if (!id) return;
     try {
-      await this.host.store.ensureLoaded(id);
+      await this.host.store.open(id);
       await this.acquire(id);
     } finally {
       if (this.sessionID === id && this.ownership.state === "checking") {
@@ -329,6 +365,18 @@ export class ChatPanel {
     }
     await this.host.store.loadDescendants(id).catch(() => undefined);
     this.schedule(0);
+    if (this.sessionID === id) await this.reconcile();
+  }
+
+  /**
+   * Clear "Working…" left on this tab's sessions by a server that stopped mid-run. Only when this tab
+   * drives the session: if another window owns it, its server may really be running it.
+   */
+  private async reconcile(ids?: string[]) {
+    const sid = this.sessionID;
+    if (!sid || (this.ownership.state !== "owner" && this.ownership.state !== "none")) return;
+    this.lastReconcile = Date.now();
+    await this.host.store.reconcileBusy(ids ?? [sid, ...descendantIDs(this.host.store, sid)]).catch(() => undefined);
   }
 
   // ---- ownership --------------------------------------------------------------
@@ -416,6 +464,7 @@ export class ChatPanel {
       }
       this.lastSeenUpdated = updated;
       if (JSON.stringify(this.ownership) !== before) this.schedule(0);
+      if (Date.now() - this.lastReconcile > 10_000) await this.reconcile();
     } catch (e: any) {
       // Deleted by another window or the CLI.
       if (e?.status === 404 && sid === this.sessionID) {
@@ -473,6 +522,8 @@ export class ChatPanel {
     const c = h.client();
     switch (m.type) {
       case "ready":
+        // (Re)started webview, or it lost track of the changes: send everything.
+        this.encoder.reset();
         this.schedule(0);
         return;
       case "newSession":
@@ -505,7 +556,9 @@ export class ChatPanel {
         try {
           // A few at a time; each asks only for that subagent's newest messages.
           const ids = descendantIDs(h.store, this.sessionID).filter((id) => h.store.get(id)?.context === undefined && !h.store.get(id)?.loaded);
-          for (let i = 0; i < ids.length; i += 4) await Promise.all(ids.slice(i, i + 4).map((id) => h.store.loadContext(id).catch(() => undefined)));
+          // Queued as background work: each asks only for that subagent's newest messages, and the
+          // queue steps aside whenever a transcript is being opened.
+          await Promise.all(ids.map((id) => h.store.background(() => h.store.loadContext(id))));
         } finally {
           this.loadingContexts = false;
         }
@@ -548,7 +601,10 @@ export class ChatPanel {
       case "viewSession":
         this.viewID = m.id && m.id !== this.sessionID ? m.id : undefined;
         this.schedule(0);
-        if (this.viewID) await h.store.ensureLoaded(this.viewID);
+        if (this.viewID) {
+          await h.store.open(this.viewID);
+          await this.reconcile();
+        }
         return;
       case "rename": {
         const title = m.title.trim();
@@ -561,7 +617,11 @@ export class ChatPanel {
         return this.deleteSession(m.id);
       case "interruptSession":
         await this.assertOwner();
-        if (c) await c.interrupt(m.id);
+        if (c) {
+          await c.interrupt(m.id);
+          // A run that died with an earlier server can't be interrupted (nothing is running it); clear it here.
+          setTimeout(() => void this.reconcile([m.id, ...descendantIDs(h.store, m.id)]), 1500);
+        }
         return;
       case "complete": {
         const items = await completeArgs(m.name, m.arg, {

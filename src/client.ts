@@ -115,6 +115,11 @@ export class OpencodeClient {
   archiveSession(id: string, archived = true) {
     return this.request("PATCH", `/api/session/${id}`, { body: { archived } });
   }
+  /** Sessions whose agent is running right now in this server process. */
+  async activeSessions(): Promise<Set<string>> {
+    const r = await this.request<{ data: Record<string, unknown> }>("GET", "/api/session/active", { directory: null });
+    return new Set(Object.keys(r.data ?? {}));
+  }
   async getSession(id: string): Promise<SessionInfo> {
     return (await this.request<{ data: SessionInfo }>("GET", `/api/session/${id}`)).data;
   }

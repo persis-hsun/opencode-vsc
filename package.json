@@ -2,7 +2,7 @@
   "name": "opencode-vsc",
   "displayName": "OpenCode VSC (unofficial)",
   "description": "Unofficial chat UI for a local opencode server: agent chat tabs, subagent diagram, background jobs, worktree agents and self-hosted models.",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "persis-hsun",
   "preview": true,
   "license": "MIT",

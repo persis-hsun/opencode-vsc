@@ -7,6 +7,7 @@
 import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import { OpencodeClient, type OcEvent } from "../src/client";
 import { resolveBinary } from "../src/binary";
 import { SessionStore } from "../src/store";
@@ -14,7 +15,8 @@ import { buildAgentTree, descendantIDs } from "../src/agentTree";
 import { loadAgentConfig, saveAgentConfig } from "../src/agentConfig";
 import { resolveUris, toWire } from "../src/attachments";
 import * as vscode from "vscode";
-import type { AgentNode, Item } from "../src/protocol";
+import type { AgentNode, Item, StateMessage } from "../src/protocol";
+import { StateDecoder, StateEncoder } from "../src/stateDelta";
 
 const [repo, out, only] = process.argv.slice(2);
 if (!repo || !out) throw new Error("usage: e2e <git repo dir> <out dir> [scenarios]");
@@ -32,16 +34,37 @@ function info(label: string, detail = "") {
   results.push({ scenario, status: "INFO", label, detail });
   console.log(`INFO  [${scenario}] ${label}${detail ? "  — " + detail : ""}`);
 }
+/** Equal as the webview sees it (after JSON, key order ignored). */
+const same = (a: unknown, b: unknown) => isDeepStrictEqual(JSON.parse(JSON.stringify(a ?? null)), JSON.parse(JSON.stringify(b ?? null)));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const bin = resolveBinary("");
 const port = 41000 + Math.floor(Math.random() * 9000);
 const pw = "e2e-" + Math.random().toString(36).slice(2);
-const proc = cp.spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-  cwd: repo,
-  env: { ...process.env, OPENCODE_SERVER_PASSWORD: pw },
-  stdio: ["ignore", fs.openSync(path.join(out, "server.log"), "w"), fs.openSync(path.join(out, "server.log"), "a")],
-});
+const spawnServer = (log: "w" | "a") =>
+  cp.spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
+    cwd: repo,
+    env: { ...process.env, OPENCODE_SERVER_PASSWORD: pw },
+    stdio: ["ignore", fs.openSync(path.join(out, "server.log"), log), fs.openSync(path.join(out, "server.log"), "a")],
+  });
+let proc = spawnServer("w");
+/** Stop the server the way a window reload does, and start a new one on the same port. */
+async function restartServer() {
+  const old = proc;
+  const exited = new Promise((r) => old.once("exit", r));
+  old.kill("SIGTERM");
+  await Promise.race([exited, sleep(10_000)]);
+  proc = spawnServer("a");
+  for (let i = 0; i < 150; i++) {
+    try {
+      await c.info();
+      return;
+    } catch {
+      await sleep(200);
+    }
+  }
+  throw new Error("server did not restart");
+}
 const c = new OpencodeClient(`http://127.0.0.1:${port}`, pw, repo);
 
 // Count history fetches per session (to check that loads aren't duplicated).
@@ -201,7 +224,8 @@ async function main() {
     // opencode starts subagents in the background: the parent's first run ends while they work.
     const early = tree(sid);
     if (flat(early).some((n) => n.busy)) {
-      check("parent shows waiting while its subagent works", early.waiting === true && !early.busy, `busy=${early.busy} waiting=${early.waiting}`);
+      // Green either way: waiting on its subagent, or already woken by the subagent's first report.
+      check("parent stays live (waiting or working) while its subagent works", early.waiting === true || early.busy, `busy=${early.busy} waiting=${early.waiting}`);
       snapshot("subagents-running", sid);
     } else info("subagent already finished when the parent's first run ended");
     // The subagent's result wakes the parent, which then answers. Wait for everything to settle.
@@ -345,6 +369,461 @@ async function main() {
     const hcard = fresh.view(sid)!.items.find((i) => i.kind === "compaction") as any;
     check("compaction card restored from history", hcard?.status === "done" && hcard.text.length > 20);
     snapshot("compact", sid);
+  }
+
+  // ---------------------------------------------------------------- many subagents: opening one stays fast
+  if (want("many")) {
+    scenario = "many";
+    const N = Number(process.env.E2E_MANY ?? 60);
+    const root = await newSession("litellm/small-model");
+    const kids: string[] = [];
+    for (let i = 0; i < N; i++) kids.push((await c.createSession({ parentID: root, title: `sub ${i}`, model: { providerID: "litellm", id: "small-model" } } as any)).id);
+    // Give some of them real history (several runs each), in parallel.
+    const big = process.env.E2E_BIG === "1";
+    if (big) fs.writeFileSync(path.join(repo, "big.txt"), Array.from({ length: 6000 }, (_, i) => `line ${i}: ` + "lorem ipsum dolor sit amet ".repeat(2)).join("\n"));
+    await Promise.all(kids.slice(0, 12).map(async (k, i) => {
+      if (big) await run(k, "Use the shell tool to run: cat big.txt . Then reply with only the last line number you saw.", 180_000);
+      for (let j = 0; j < (big ? 1 : 3); j++) await run(k, `Write three sentences about the number ${i * 10 + j}.`, 120_000);
+    }));
+    const target = kids[5];
+    // In-flight request counter.
+    let inflight = 0, peak = 0;
+    const wrap = (cl: OpencodeClient) => {
+      const r = cl.request.bind(cl);
+      (cl as any).request = async (...a: any[]) => {
+        inflight++;
+        peak = Math.max(peak, inflight);
+        try {
+          return await (r as any)(...a);
+        } finally {
+          inflight--;
+        }
+      };
+    };
+    const measure = async (label: string, mode: "old" | "new") => {
+      const fresh = new SessionStore(() => c2);
+      const c2 = new OpencodeClient(`http://127.0.0.1:${port}`, pw, repo);
+      wrap(c2);
+      fresh.upsertInfo(await c2.getSession(root));
+      peak = 0;
+      const t0 = Date.now();
+      if (mode === "old") {
+        // 0.10.0: every child listed in parallel, contexts four at a time, transcript opened alongside.
+        const lists = await Promise.all([root].map((id) => c2.listSessions({ parentID: id, limit: 200 }, null)));
+        for (const i of lists.flat()) fresh.upsertInfo(i);
+        const ids = descendantIDs(fresh, root);
+        const ctx = (async () => {
+          for (let i = 0; i < ids.length; i += 4) await Promise.all(ids.slice(i, i + 4).map((id) => fresh.loadContext(id).catch(() => undefined)));
+        })();
+        await sleep(30);
+        const o = Date.now();
+        await fresh.ensureLoaded(target);
+        const openMs = Date.now() - o;
+        await ctx;
+        return { openMs, allMs: Date.now() - t0, peak, n: ids.length };
+      }
+      await fresh.loadDescendants(root);
+      const ids = descendantIDs(fresh, root);
+      const ctx = Promise.all(ids.map((id) => fresh.background(() => fresh.loadContext(id))));
+      await sleep(30);
+      const o = Date.now();
+      await fresh.open(target);
+      const openMs = Date.now() - o;
+      await ctx;
+      return { openMs, allMs: Date.now() - t0, peak, n: ids.length, ctxKnown: ids.filter((id) => fresh.get(id)?.context !== undefined).length };
+    };
+    const old = await measure("old", "old");
+    const neu = await measure("new", "new");
+    const probe = new SessionStore(() => c);
+    probe.upsertInfo(await c.getSession(target));
+    await probe.ensureLoaded(target);
+    info("opened transcript: state size sent to the panel", `${(JSON.stringify(probe.view(target)).length / 1024).toFixed(0)} KB`);
+    info("old way", JSON.stringify(old));
+    info("new way", JSON.stringify(neu));
+    check("new: all subagents found", neu.n === N, `${neu.n}/${N}`);
+    check("new: at most 2 background requests at once (+1 for the opened transcript)", neu.peak <= 3, `peak ${neu.peak} (old: ${old.peak})`);
+    check("new: contexts found for the subagents with history", (neu.ctxKnown ?? 0) >= 12, `${neu.ctxKnown}`);
+    check("new: opening a subagent isn't slower than before", neu.openMs <= Math.max(old.openMs * 1.5, old.openMs + 150), `${neu.openMs} ms vs ${old.openMs} ms`);
+  }
+
+  // ---------------------------------------------------------------- many subagents streaming: how often the main tab re-sends
+  if (want("stream")) {
+    scenario = "stream";
+    const N = Number(process.env.E2E_STREAM ?? 20);
+    const root = await newSession("litellm/small-model");
+    await run(root, "Write a 300-word note about rivers.");
+    const kids: string[] = [];
+    for (let i = 0; i < N; i++) {
+      const k = (await c.createSession({ parentID: root, title: `writer ${i}`, model: { providerID: "litellm", id: "small-model" } } as any)).id;
+      store.upsertInfo(await c.getSession(k));
+      kids.push(k);
+    }
+    // Simulate one tab showing `root`: old = any change re-sends within 40 ms; new = per ChatPanel.sessionChanged.
+    const below = (id: string) => {
+      let cur = store.get(id)?.info.parentID;
+      for (let i = 0; cur && i < 16; i++) {
+        if (cur === root) return true;
+        cur = store.get(cur)?.info.parentID;
+      }
+      return false;
+    };
+    const sim = (mode: "old" | "new") => {
+      let due = 0, timer: NodeJS.Timeout | undefined, posts = 0, cost = 0;
+      const post = () => {
+        timer = undefined;
+        const t = performance.now();
+        JSON.stringify({ active: store.view(root), agentTree: tree(root), jobs: store.jobsFor([root, ...descendantIDs(store, root)]), sessions: store.summaries() });
+        cost += performance.now() - t;
+        posts++;
+      };
+      const schedule = (delay: number) => {
+        const d = Date.now() + delay;
+        if (timer && due <= d) return;
+        if (timer) clearTimeout(timer);
+        due = d;
+        timer = setTimeout(post, delay);
+      };
+      const sub = store.onDidChange((id) => {
+        if (mode === "old") return schedule(40);
+        if (!id || id === root) return schedule(40);
+        if (below(id)) return schedule(250);
+        schedule(1000);
+      });
+      return { stop: () => (sub.dispose(), timer && clearTimeout(timer)), stats: () => ({ posts, ms: Math.round(cost) }) };
+    };
+    const oldSim = sim("old"), newSim = sim("new");
+    const t0 = Date.now();
+    await Promise.all(kids.map((k, i) => run(k, `Without using any tools, reply in chat with a 250-word story about a lighthouse keeper named Keeper${i}.`, 240_000)));
+    const secs = (Date.now() - t0) / 1000;
+    oldSim.stop();
+    newSim.stop();
+    const o = oldSim.stats(), n = newSim.stats();
+    info("streaming", `${N} subagents for ${secs.toFixed(1)}s; main tab state ${(JSON.stringify(store.view(root)).length / 1024).toFixed(0)} KB`);
+    info("old: re-sends of the main tab", `${o.posts} (${(o.posts / secs).toFixed(1)}/s), ${o.ms} ms building state`);
+    info("new: re-sends of the main tab", `${n.posts} (${(n.posts / secs).toFixed(1)}/s), ${n.ms} ms building state`);
+    check("new re-sends the main tab far less while subagents stream", n.posts * 3 <= o.posts, `${n.posts} vs ${o.posts}`);
+    check("new still updates while subagents stream (diagram/status)", n.posts >= Math.floor(secs * 2), `${n.posts} in ${secs.toFixed(1)}s`);
+  }
+
+  // ---------------------------------------------------------------- configure box: idle vs many subagents streaming
+  if (want("cfgload")) {
+    scenario = "cfgload";
+    const timed = async () => {
+      const reqs: string[] = [];
+      const r = c.request.bind(c);
+      (c as any).request = async (m: string, p: string, o: any) => {
+        const t = performance.now();
+        try {
+          return await (r as any)(m, p, o);
+        } finally {
+          reqs.push(`${m} ${p} ${Math.round(performance.now() - t)}ms`);
+        }
+      };
+      const t = performance.now();
+      const cfg = await loadAgentConfig(c);
+      (c as any).request = r;
+      return { ms: Math.round(performance.now() - t), agents: cfg.agents.length, reqs };
+    };
+    info("idle", JSON.stringify(await timed()));
+    const N = Number(process.env.E2E_STREAM ?? 20);
+    const root = await newSession("litellm/small-model");
+    const kids: string[] = [];
+    for (let i = 0; i < N; i++) kids.push((await c.createSession({ parentID: root, title: `w${i}`, model: { providerID: "litellm", id: "small-model" } } as any)).id);
+    const streaming = Promise.all(kids.map((k, i) => run(k, `Write a 400-word story about a lighthouse keeper named Keeper${i}.`, 240_000)));
+    await sleep(2500);
+    const busy: any[] = [];
+    for (let i = 0; i < 4; i++) {
+      busy.push(await timed());
+      await sleep(700);
+    }
+    await streaming;
+    for (const b of busy) info("while streaming", JSON.stringify(b));
+    check("configure loads in under 2 s while subagents stream", busy.every((b) => b.ms < 2000), busy.map((b) => b.ms + "ms").join(", "));
+  }
+
+  // ---------------------------------------------------------------- stopping a working subagent
+  if (want("stopsub")) {
+    scenario = "stopsub";
+    const root = await newSession("litellm/small-model");
+    const from = events.length;
+    await c.prompt(root, {
+      text: "Use the subagent tool to start the `general` subagent with this instruction: 'Use the shell tool to run: sleep 40 && echo SLEPT . Then write a 300-word summary of what you did.' Then wait for it.",
+      delivery: "steer",
+    });
+    const started = await waitUntil(() => store.children(root).some((k) => store.view(k.id)?.busy), 120_000, 200);
+    check("subagent starts working", started);
+    const kid = store.children(root)[0]?.id;
+    if (kid) {
+      await waitUntil(() => items(kid).some((i) => i.kind === "tool" && (i as any).status === "running"), 60_000, 200);
+      await sleep(1500);
+      const before = events.length;
+      await c.interrupt(kid); // what the subagent page's Stop button sends
+      await waitUntil(() => !store.view(kid)?.busy, 20_000, 200);
+      await sleep(3000);
+      const kidEvents = events.slice(before).filter((e) => e.data?.sessionID === kid).map((e) => e.type);
+      info("subagent events after Stop", kidEvents.join(", "));
+      const info2 = await c.getSession(kid);
+      info("server view of the subagent", JSON.stringify({ time: (info2 as any).time, outcome: (info2 as any).outcome }));
+      check("subagent no longer shows working after Stop", !store.view(kid)?.busy, `busy=${store.view(kid)?.busy}`);
+      check("no item left streaming", items(kid).every((i) => !(i as any).streaming));
+      info("subagent transcript tail", items(kid).slice(-4).map((i: any) => `${i.kind}${i.status ? ":" + i.status : ""}${i.text ? ":" + i.text.slice(0, 40) : ""}`).join(" | "));
+      const rootEvents = events.slice(before).filter((e) => e.data?.sessionID === root).map((e) => e.type);
+      info("parent events after Stop", rootEvents.slice(0, 12).join(", "));
+      await waitUntil(() => !store.view(root)?.busy, 120_000, 500);
+      info("parent final", `busy=${store.view(root)?.busy} last=${JSON.stringify(lastText(root).slice(0, 100))}`);
+    }
+  }
+
+  // ---------------------------------------------------------------- Stop a subagent that has background work
+  if (want("stopwake")) {
+    scenario = "stopwake";
+    const root = await newSession("litellm/small-model");
+    await c.prompt(root, {
+      text: "Use the subagent tool to start the `general` subagent with this instruction: 'First use the shell tool to run: sleep 20 && echo BGDONE . After that finishes, use the shell tool to run: sleep 60 && echo SLEPT . Then report both outputs.' Then wait for it.",
+      delivery: "steer",
+    });
+    await waitUntil(() => store.children(root).some((k) => store.view(k.id)?.busy), 120_000, 200);
+    const kid = store.children(root)[0]?.id;
+    check("subagent starts", !!kid);
+    if (kid) {
+      await waitUntil(() => items(kid).some((i) => i.kind === "tool" && (i as any).status === "running"), 60_000, 200);
+      await sleep(1000);
+      await c.request("POST", `/api/session/${kid}/background`); // the first shell becomes a background job
+      await waitUntil(() => items(kid).filter((i) => i.kind === "tool").length >= 2 && items(kid).some((i) => i.kind === "tool" && (i as any).status === "running"), 60_000, 200);
+      await sleep(1500);
+      const before = events.length;
+      await c.interrupt(kid);
+      const stopped = await waitUntil(() => !store.view(kid)?.busy, 20_000, 200);
+      check("subagent stops", stopped);
+      // Watch past the background job's end.
+      const trace: string[] = [];
+      const t = Date.now();
+      while (Date.now() - t < 45_000) {
+        trace.push(`${Math.round((Date.now() - t) / 1000)}s busy=${store.view(kid)?.busy}`);
+        await sleep(3000);
+      }
+      const kidEvents = events.slice(before).filter((e) => e.data?.sessionID === kid).map((e) => e.type);
+      info("subagent events after Stop", kidEvents.join(", "));
+      info("busy over time", trace.join(" | "));
+      info("jobs", JSON.stringify(store.jobsFor([kid]).map((j) => [j.kind, j.status, j.title])));
+      info("subagent transcript tail", items(kid).slice(-5).map((i: any) => `${i.kind}${i.status ? ":" + i.status : ""}${i.text ? ":" + i.text.slice(0, 50) : ""}`).join(" | "));
+      const active = await c.request<any>("GET", "/api/session/active");
+      info("server active list", JSON.stringify(active));
+    }
+  }
+
+  // ---------------------------------------------------------------- server stopped while a subagent works
+  if (want("restart")) {
+    scenario = "restart";
+    const root = await newSession("litellm/small-model");
+    await c.prompt(root, {
+      text: "Use the subagent tool to start the `general` subagent with this instruction: 'Use the shell tool to run: sleep 60 && echo SLEPT . Then report the output.' Then wait for it.",
+      delivery: "steer",
+    });
+    await waitUntil(() => store.children(root).some((k) => store.view(k.id)?.busy), 120_000, 200);
+    const kid = store.children(root)[0]?.id;
+    check("subagent starts", !!kid);
+    if (kid) {
+      await waitUntil(() => items(kid).some((i) => i.kind === "tool" && (i as any).status === "running"), 60_000, 200);
+      await sleep(6000); // past the "recent event" grace period
+      await store.reconcileBusy([root, kid]);
+      check("live subagent still shown working after the check", !!store.view(kid)?.busy, `busy=${store.view(kid)?.busy}`);
+      const before = events.length;
+      await restartServer();
+      await sleep(4000);
+      for (const id of [root, kid]) {
+        const s = (await c.getSession(id)) as any;
+        info(`${id === kid ? "subagent" : "parent"} after restart`, JSON.stringify({ time: s.time, outcome: s.outcome }));
+      }
+      info("server active list", JSON.stringify(await c.request<any>("GET", "/api/session/active")));
+      info("events after restart", events.slice(before).filter((e) => e.data?.sessionID === kid || e.data?.sessionID === root).map((e) => `${e.data.sessionID === kid ? "kid" : "root"}:${e.type}`).join(", "));
+      info("live store (connected through the restart)", `kid busy=${store.view(kid)?.busy} root busy=${store.view(root)?.busy}`);
+      // A window opened after the restart builds its state from the session list.
+      const fresh = new SessionStore(() => c);
+      fresh.upsertInfo(await c.getSession(root));
+      await fresh.loadDescendants(root);
+      await fresh.reconcileBusy([root, ...descendantIDs(fresh, root)]);
+      check("new window: subagent not shown working after restart", !fresh.view(kid)?.busy, `busy=${fresh.view(kid)?.busy}`);
+      check("new window: parent not shown working after restart", !fresh.view(root)?.busy, `busy=${fresh.view(root)?.busy}`);
+      await store.reconcileBusy([root, kid]);
+      check("connected window: subagent not shown working after restart", !store.view(kid)?.busy, `busy=${store.view(kid)?.busy}`);
+      // Pressing Stop on the stale subagent.
+      const b2 = events.length;
+      const r = await c.interrupt(kid).then(() => "ok", (e) => String(e));
+      await sleep(3000);
+      info("Stop on the stale subagent", `${r}; events: ${events.slice(b2).filter((e) => e.data?.sessionID === kid).map((e) => e.type).join(", ")}; time after: ${JSON.stringify(((await c.getSession(kid)) as any).time)}`);
+      check("stale subagent's tools are not left running", items(kid).every((i: any) => i.kind !== "tool" || (i.status !== "running" && i.status !== "pending")));
+      info("stale subagent transcript tail", items(kid).slice(-4).map((i: any) => `${i.kind}${i.status ? ":" + i.status : ""}${i.text ? ":" + i.text.slice(0, 50) : ""}`).join(" | "));
+    }
+  }
+
+  // ---------------------------------------------------------------- opening a transcript: idle vs many subagents streaming
+  if (want("openload")) {
+    scenario = "openload";
+    const big = (process.env.E2E_OPEN_IDS ?? "").split(",").filter(Boolean);
+    const measure = async (label: string) => {
+      for (const id of big) {
+        const reqs: string[] = [];
+        const r = c.request.bind(c);
+        (c as any).request = async (m: string, p: string, o: any) => {
+          const t = performance.now();
+          try {
+            return await (r as any)(m, p, o);
+          } finally {
+            reqs.push(`${p.replace(/^\/api\/session\/[^/]+/, "")} ${Math.round(performance.now() - t)}ms`);
+          }
+        };
+        const fresh = new SessionStore(() => c);
+        const t = performance.now();
+        fresh.upsertInfo(await c.getSession(id));
+        await fresh.open(id);
+        const ms = performance.now() - t;
+        (c as any).request = r;
+        const t2 = performance.now();
+        const kb = JSON.stringify(fresh.view(id)).length / 1024;
+        info(`${label}: open ${id.slice(-6)}`, `${Math.round(ms)}ms total, ${kb.toFixed(0)} KB view (${Math.round(performance.now() - t2)}ms to serialize), ${fresh.view(id)!.items.length} items; ${reqs.join(", ")}`);
+      }
+    };
+    await measure("idle");
+    const N = Number(process.env.E2E_STREAM ?? 16);
+    const root = await newSession("litellm/small-model");
+    const kids: string[] = [];
+    for (let i = 0; i < N; i++) {
+      const k = (await c.createSession({ parentID: root, title: `writer ${i}`, model: { providerID: "litellm", id: "small-model" } } as any)).id;
+      store.upsertInfo(await c.getSession(k));
+      kids.push(k);
+    }
+    const streaming = Promise.all(kids.map((k, i) => run(k, `Without using any tools, reply in chat with a 600-word story about a lighthouse keeper named Keeper${i}.`, 240_000)));
+    await waitUntil(() => kids.filter((k) => items(k).some((i) => i.kind === "text")).length >= N / 2, 60_000, 200);
+    // Ping latency while streaming.
+    const pings: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t = performance.now();
+      await c.info();
+      pings.push(Math.round(performance.now() - t));
+    }
+    info("server ping while streaming", pings.join(", ") + " ms");
+    await measure(`${N} streaming`);
+    await streaming;
+  }
+
+  // ---------------------------------------------------------------- bytes sent to the webview while subagents stream
+  if (want("wire")) {
+    scenario = "wire";
+    // The tab shows a long real conversation (E2E_WIRE_ROOT, from the copied DB) with N streaming subagents under it.
+    const root = process.env.E2E_WIRE_ROOT ?? (await newSession("litellm/small-model"));
+    store.upsertInfo(await c.getSession(root));
+    await store.open(root);
+    const N = Number(process.env.E2E_STREAM ?? 12);
+    const kids: string[] = [];
+    for (let i = 0; i < N; i++) {
+      // In the throwaway repo, even when the root is a copied real session.
+      const k = (await c.createSession({ parentID: root, title: `writer ${i}`, directory: repo, model: { providerID: "litellm", id: "small-model" } } as any)).id;
+      store.upsertInfo(await c.getSession(k));
+      await store.ensureLoaded(k);
+      kids.push(k);
+    }
+    const models = await c.models();
+    const agents = await c.agents();
+    const below = (id: string) => {
+      let cur = store.get(id)?.info.parentID;
+      for (let i = 0; cur && i < 16; i++) {
+        if (cur === root) return true;
+        cur = store.get(cur)?.info.parentID;
+      }
+      return false;
+    };
+    // One simulated tab per page: the main conversation, and a streaming subagent's page.
+    const tab = (viewID?: string) => {
+      const enc = new StateEncoder(), dec = new StateDecoder();
+      let due = 0, timer: NodeJS.Timeout | undefined;
+      const st = { posts: 0, full: 0, wire: 0, mismatches: 0, encodeMs: 0 };
+      const post = () => {
+        timer = undefined;
+        const msg: StateMessage = {
+          type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, agents, commands: [],
+          ownership: { state: "owner" }, agentTree: tree(root), viewing: viewID ? store.view(viewID) : undefined, panelToken: "t", workspaceDirs: [repo], home: "/home/x",
+          jobs: store.jobsFor([root, ...descendantIDs(store, root)]),
+        };
+        const full = JSON.stringify(msg);
+        const t = performance.now();
+        const wire = JSON.stringify(enc.encode(msg));
+        st.encodeMs += performance.now() - t;
+        const got = dec.decode(JSON.parse(wire)); // through JSON, as postMessage does
+        if (!same(got, msg)) st.mismatches++;
+        st.posts++;
+        st.full += full.length;
+        st.wire += wire.length;
+      };
+      const schedule = (delay: number) => {
+        const d = Date.now() + delay;
+        if (timer && due <= d) return;
+        if (timer) clearTimeout(timer);
+        due = d;
+        timer = setTimeout(post, delay);
+      };
+      post();
+      const sub = store.onDidChange((id) => {
+        if (!id || id === root || id === viewID) return schedule(40);
+        if (below(id)) return schedule(250);
+        schedule(1000);
+      });
+      return { st, stop: () => (sub.dispose(), timer && clearTimeout(timer)) };
+    };
+    const main = tab(), page = tab(kids[0]);
+    const t0 = Date.now();
+    await Promise.all(kids.map((k, i) => run(k, `Without using any tools, reply in chat with a 500-word story about a lighthouse keeper named Keeper${i}.`, 240_000)));
+    await sleep(1500);
+    if (process.env.E2E_WIRE_DUMP) {
+      const msg: StateMessage = {
+        type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, agents, commands: [],
+        ownership: { state: "owner" }, agentTree: tree(root), panelToken: "t", workspaceDirs: [repo], home: "/home/x", jobs: [],
+      };
+      fs.writeFileSync(process.env.E2E_WIRE_DUMP, "window.DUMP=" + JSON.stringify(msg));
+    }
+    main.stop();
+    page.stop();
+    const secs = (Date.now() - t0) / 1000;
+    for (const [name, { st }] of [["main conversation", main], ["subagent page", page]] as const) {
+      info(`${name}: ${st.posts} messages in ${secs.toFixed(0)}s`, `before ${(st.full / 1048576).toFixed(1)} MB (${(st.full / 1024 / secs).toFixed(0)} KB/s), now ${(st.wire / 1048576).toFixed(2)} MB (${(st.wire / 1024 / secs).toFixed(0)} KB/s); encoding ${Math.round(st.encodeMs)} ms total`);
+      check(`${name}: webview rebuilds exactly the full state every time`, st.mismatches === 0, `${st.mismatches} mismatches`);
+      check(`${name}: at least 10x less data`, st.wire * 10 <= st.full, `${(st.full / st.wire).toFixed(0)}x`);
+    }
+    // A lost message is detected and recovered with a full one.
+    const enc = new StateEncoder(), dec = new StateDecoder();
+    const mk = (): StateMessage => ({ type: "state", connected: true, sessions: [], active: store.view(root), models, agents, commands: [], ownership: { state: "owner" }, panelToken: "t", workspaceDirs: [], home: "", jobs: [] });
+    dec.decode(JSON.parse(JSON.stringify(enc.encode(mk()))));
+    enc.encode(mk()); // lost
+    const gap = dec.decode(JSON.parse(JSON.stringify(enc.encode(mk()))));
+    const after = dec.decode(JSON.parse(JSON.stringify(enc.encode(mk())))); // still ignored until a full message
+    enc.reset(); // what "ready" does
+    const back = dec.decode(JSON.parse(JSON.stringify(enc.encode(mk()))));
+    check("a missed message is detected, and a full one recovers", gap === undefined && after === undefined && same(back, mk()));
+  }
+
+  // ---------------------------------------------------------------- compaction with each model
+  if (want("compactmodels")) {
+    scenario = "compactmodels";
+    for (const m of (process.env.E2E_COMPACT_MODELS ?? "litellm/large-model,litellm/gpt-6.2-sol,claude-agent/sonnet,claude-agent/haiku").split(",")) {
+      if (!has(m)) {
+        info(`${m} not listed`);
+        continue;
+      }
+      const sid = await newSession(m);
+      await run(sid, "Remember the codeword: heron. Reply OK.");
+      await run(sid, "Now reply with the word READY.");
+      const from = events.length;
+      const t = Date.now();
+      await c.compact(sid);
+      await waitUntil(() => events.slice(from).some((e) => e.data?.sessionID === sid && /^session\.compaction\.(ended|failed)$/.test(e.type)), 240_000);
+      await sleep(500);
+      const card = items(sid).find((i) => i.kind === "compaction") as any;
+      check(`${m} compacts`, card?.status === "done", `${card?.status ?? "no card"} in ${((Date.now() - t) / 1000).toFixed(1)}s ${card?.error ?? ""}`);
+      if (card?.status === "done") {
+        const outcome = await run(sid, "What was the codeword? Reply with just the word.");
+        check(`${m} continues after compaction`, outcome === "succeeded" && /heron/i.test(lastText(sid)), JSON.stringify(lastText(sid).slice(0, 40)));
+      }
+    }
   }
 
   // ---------------------------------------------------------------- history reload of the nested run

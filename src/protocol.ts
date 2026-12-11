@@ -243,34 +243,52 @@ export interface SlashCommand {
   source: "cli" | "server" | "extension";
 }
 
+/** Full tab state, as the webview uses it. */
+export interface StateMessage {
+  type: "state";
+  connected: boolean;
+  serverVersion?: string;
+  error?: string;
+  sessions: SessionSummary[];
+  active?: SessionView;
+  models: ModelOption[];
+  agents: AgentOption[];
+  defaultModel?: { providerID: string; id: string };
+  commands: SlashCommand[];
+  ownership: Ownership;
+  /** Subagent tree rooted at the tab's session. */
+  agentTree?: AgentNode;
+  /** Subagent transcript being viewed inside this tab (without changing ownership). */
+  viewing?: SessionView;
+  /** Agent chosen before the tab has a session (used when the first message creates it). */
+  pendingAgent?: string;
+  /** This tab's endpoint token; the webview persists it so ownership survives reloads. */
+  panelToken: string;
+  /** Open workspace folders (server paths), to flag attachments from elsewhere. */
+  workspaceDirs: string[];
+  /** Server user's home directory, for abbreviating paths as ~. */
+  home: string;
+  /** Background jobs of the tab's session and its subagents (running, and recently finished). */
+  jobs: JobView[];
+}
+
+/**
+ * Tab state on the wire: transcripts carry only what changed since the previous message to the
+ * same webview, and the rarely changing lists are left out when unchanged (see stateDelta.ts).
+ */
+export type SessionViewWire = Omit<SessionView, "items"> & { items?: Item[]; patch?: { ids: string[]; changed: Item[] } };
+export type StateWire = Omit<StateMessage, "active" | "viewing" | "sessions" | "models" | "agents" | "commands"> & {
+  seq: number;
+  active?: SessionViewWire;
+  viewing?: SessionViewWire;
+  sessions?: SessionSummary[];
+  models?: ModelOption[];
+  agents?: AgentOption[];
+  commands?: SlashCommand[];
+};
+
 export type HostToWebview =
-  | {
-      type: "state";
-      connected: boolean;
-      serverVersion?: string;
-      error?: string;
-      sessions: SessionSummary[];
-      active?: SessionView;
-      models: ModelOption[];
-      agents: AgentOption[];
-      defaultModel?: { providerID: string; id: string };
-      commands: SlashCommand[];
-      ownership: Ownership;
-      /** Subagent tree rooted at the tab's session. */
-      agentTree?: AgentNode;
-      /** Subagent transcript being viewed inside this tab (without changing ownership). */
-      viewing?: SessionView;
-      /** Agent chosen before the tab has a session (used when the first message creates it). */
-      pendingAgent?: string;
-      /** This tab's endpoint token; the webview persists it so ownership survives reloads. */
-      panelToken: string;
-      /** Open workspace folders (server paths), to flag attachments from elsewhere. */
-      workspaceDirs: string[];
-      /** Server user's home directory, for abbreviating paths as ~. */
-      home: string;
-      /** Background jobs of the tab's session and its subagents (running, and recently finished). */
-      jobs: JobView[];
-    }
+  | StateWire
   | { type: "scrollTo"; id: string }
   | { type: "completions"; name: string; arg: string; items: Completion[] }
   | { type: "openFind" }

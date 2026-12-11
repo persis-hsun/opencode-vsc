@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+- Much less lag with many subagents, especially over Remote-SSH: each update to a tab now carries only what changed (the items that changed, plus model, agent and session lists only when they change) instead of the whole conversation and the open subagent page. With 8–12 subagents streaming this cut traffic to the tab from 1.4–3.6 MB/s to 45–100 KB/s. Clicks, page switches and replies no longer wait behind that backlog, and the tab redraws only the transcript items that changed.
+- Fixed: a subagent (or session) whose run was cut off by a window reload, extension update or server crash kept showing **Working…** for good, and Stop did nothing because nothing was running. The extension now checks with opencode which sessions are really running (when you open a session or subagent, every 10 s, and after Stop) and marks the cut-off ones as interrupted with a note. Sessions driven by another window are left alone, since its server may still be running them.
+- Always-visible compaction indicator: while opencode compacts, the context meter under the input becomes a **Compacting context…** pill, and the input explains that a message sent now is queued.
+- Large subagent trees no longer slow things down:
+  - Opening a subagent's transcript goes first: the background lookups for the other subagents (context sizes, nested subagent lists) run two at a time and wait while it loads.
+  - A tab re-sends its state at full speed only for its own conversation or the subagent page it shows; subagent changes update it a few times a second, unrelated sessions once a second. With 20 subagents streaming, the main tab is re-sent about 3× less often.
+  - ⚙ Configure opens at once: the subagent configuration is fetched when the Subagents box opens and shown from there, then refreshed quietly (never over edits you've started).
+
 ## 0.10.0
 
 First Open VSX release. The extension ID is now `persis-hsun.opencode-vsc`; uninstall the old `local.opencode-vsc` build first.

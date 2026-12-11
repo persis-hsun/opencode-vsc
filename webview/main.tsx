@@ -1,8 +1,9 @@
-import { createContext, Fragment, render, type ComponentChildren } from "preact";
+import { Component, createContext, Fragment, render, type ComponentChildren } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import "katex/dist/katex.min.css";
 import { renderMarkdown } from "./markdown";
-import type { AgentConfigEdit, AgentConfigView, AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, WebviewToHost } from "../src/protocol";
+import type { AgentConfigEdit, AgentConfigView, AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, StateMessage, WebviewToHost } from "../src/protocol";
+import { StateDecoder } from "../src/stateDelta";
 import "./style.css";
 
 declare function acquireVsCodeApi(): { postMessage(m: WebviewToHost): void; getState(): any; setState(s: any): void };
@@ -10,7 +11,7 @@ const vscode = acquireVsCodeApi();
 const send = (m: WebviewToHost) => vscode.postMessage(m);
 const saveState = (patch: Record<string, unknown>) => vscode.setState({ ...(vscode.getState() ?? {}), ...patch });
 
-type State = Extract<HostToWebview, { type: "state" }>;
+type State = StateMessage;
 
 /** Copy text from the webview; falls back to execCommand when the async clipboard API is unavailable. */
 async function copyText(text: string): Promise<boolean> {
@@ -76,12 +77,27 @@ function App() {
       if (e.data?.type === "scrollTo") return setJump(e.data.id);
       if (e.data?.type === "openFind") return setFind((f) => f ?? { query: "", idx: 0 });
       if (e.data?.type !== "state") return;
-      setSt(e.data);
-      pathCtx = { roots: e.data.workspaceDirs, home: e.data.home };
-      jobsById = new Map(e.data.jobs.map((j) => [j.id, j]));
+      const full = decoder.decode(e.data);
+      if (!full) {
+        // Missed a change: ask once for everything, ignoring updates until it arrives.
+        if (!resyncing) send({ type: "ready" });
+        resyncing = true;
+        return;
+      }
+      resyncing = false;
+      setSt(full);
+      const env = JSON.stringify([full.workspaceDirs, full.home, full.jobs]);
+      if (env !== lastEnv) {
+        lastEnv = env;
+        itemEnvRev++;
+        pathCtx = { roots: full.workspaceDirs, home: full.home };
+        jobsById = new Map(full.jobs.map((j) => [j.id, j]));
+      }
       // Persist the session and this tab's ownership token so both survive a window reload.
-      saveState({ sessionID: e.data.active?.id, panelToken: e.data.panelToken });
+      saveState({ sessionID: full.active?.id, panelToken: full.panelToken });
     };
+    const decoder = new StateDecoder();
+    let resyncing = false;
     window.addEventListener("message", on);
     send({ type: "ready" });
     return () => window.removeEventListener("message", on);
@@ -634,7 +650,10 @@ function AgentsModal({
 }) {
   const all = flatten(tree);
   // Subagents whose history isn't loaded have no context size yet; have the host load them.
-  useEffect(() => send({ type: "loadAgentContexts" }), []);
+  useEffect(() => {
+    send({ type: "loadAgentContexts" });
+    send({ type: "getAgentConfig" }); // warms the cache so ⚙ Configure opens at once
+  }, []);
   const working = all.filter((a) => a.busy).length;
   const waiting = all.filter((a) => !a.busy && a.waiting).length;
   const failed = all.filter((a) => !live(a) && a.failed).length;
@@ -699,23 +718,37 @@ const editable = (a: AgentDraft): AgentConfigEdit => ({
 });
 
 /** Edit `agents.<id>` in opencode.json: model, effort, description, instructions, mode, steps, color, flags. */
+/**
+ * The last subagent configuration the host sent. Fetched when the Subagents box opens, so ⚙ Configure
+ * shows it at once (even while the extension is busy with many streaming subagents) and refreshes it.
+ */
+let agentConfigCache: { path?: string; agents: AgentConfigView[] } | undefined;
+window.addEventListener("message", (e: MessageEvent<HostToWebview>) => {
+  const d = e.data;
+  if (d?.type === "agentConfig" && d.agents) agentConfigCache = { path: d.path, agents: d.agents };
+  if (d?.type === "agentConfigSaved" && !d.error) agentConfigCache = undefined;
+});
+
 function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
-  const [path, setPath] = useState<string>();
-  const [orig, setOrig] = useState<AgentDraft[] | null>(null);
-  const [drafts, setDrafts] = useState<AgentDraft[]>([]);
-  const [sel, setSel] = useState<string>();
+  const cached = agentConfigCache;
+  const [path, setPath] = useState<string | undefined>(cached?.path);
+  const [orig, setOrig] = useState<AgentDraft[] | null>(cached ? cached.agents : null);
+  const [drafts, setDrafts] = useState<AgentDraft[]>(cached ? cached.agents.map((a) => ({ ...a })) : []);
+  const [sel, setSel] = useState<string | undefined>(cached?.agents[0]?.id);
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  // Whether the user has changed anything yet (a refresh must not throw their edits away).
+  const touched = useRef(false);
   useEffect(() => {
     const on = (e: MessageEvent<HostToWebview>) => {
       const d = e.data;
       if (d?.type === "agentConfig") {
         setError(d.error);
-        setPath(d.path);
-        if (d.agents) {
+        if (d.agents && !touched.current) {
+          setPath(d.path);
           setOrig(d.agents);
           setDrafts(d.agents.map((a) => ({ ...a })));
-          setSel((cur) => cur ?? d.agents![0]?.id);
+          setSel((cur) => (cur && d.agents!.some((a) => a.id === cur) ? cur : d.agents![0]?.id));
         }
       }
       if (d?.type === "agentConfigSaved") {
@@ -736,7 +769,11 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
   };
   const dirty = drafts.some(isDirty);
   const cur = drafts.find((a) => a.id === sel);
-  const update = (patch: Partial<AgentDraft>) => setDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, ...patch } : a)));
+  const editDrafts = (fn: (ds: AgentDraft[]) => AgentDraft[]) => {
+    touched.current = true;
+    setDrafts(fn);
+  };
+  const update = (patch: Partial<AgentDraft>) => editDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, ...patch } : a)));
   const newIdTaken = (id: string) => drafts.filter((a) => a.id === id).length > 1;
   // Only changed entries are checked (an untouched entry is written back as it is).
   const invalid = drafts.find(
@@ -756,7 +793,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
     let n = 1;
     while (drafts.some((a) => a.id === `subagent-${n}`)) n++;
     const a: AgentDraft = { id: `subagent-${n}`, name: `subagent-${n}`, builtIn: false, inConfig: false, source: "json", file: path, permissionRules: 0, mode: "subagent", isNew: true };
-    setDrafts((ds) => [...ds, a]);
+    editDrafts((ds) => [...ds, a]);
     setSel(a.id);
   };
   const modelOpt = cur?.model ? st.models.find((m) => `${m.providerID}/${m.id}` === cur.model) : undefined;
@@ -836,7 +873,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                             value={cur.id}
                             onInput={(e) => {
                               const id = (e.target as HTMLInputElement).value.trim();
-                              setDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, id, name: id } : a)));
+                              editDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, id, name: id } : a)));
                               setSel(id);
                             }}
                           />
@@ -958,7 +995,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                                 title={cur.source === "markdown" ? "Renames its markdown file (or the symlink to it) to .md.bak; nothing is deleted" : "Remove agents." + cur.id + " from the config file"}
                                 onClick={() =>
                                   cur.isNew
-                                    ? (setDrafts((ds) => ds.filter((a) => a.id !== cur.id)), setSel(drafts.find((a) => a.id !== cur.id)?.id))
+                                    ? (editDrafts((ds) => ds.filter((a) => a.id !== cur.id)), setSel(drafts.find((a) => a.id !== cur.id)?.id))
                                     : update({ removed: true })
                                 }
                               >
@@ -1151,7 +1188,7 @@ function Transcript({
             if (it.kind !== "user")
               return (
                 <div key={it.id} id={`it-${it.id}`} class={cls}>
-                  <ItemView it={it} sessionID={s.id} />
+                  <StableItem it={it} sessionID={s.id} rev={itemEnvRev} />
                   {it.id === lastRunning && (
                     <button class="ghost bg-btn" onClick={() => send({ type: "background" })} title="Move the running tools to the background and let the agent continue (Ctrl+B)">
                       ⤓ Move to background
@@ -1264,6 +1301,22 @@ function UserPrompt({ text, files, onJump }: { text: string; files?: AttachmentV
       </div>
     </div>
   );
+}
+
+/**
+ * Unchanged items keep their identity between state updates (see stateDelta.ts), so only the items
+ * that changed re-render while a session streams. `rev` changes when what items read besides their
+ * props (jobs, workspace paths) does; the subagent tree comes through context, which still updates.
+ */
+let itemEnvRev = 0;
+let lastEnv = "";
+class StableItem extends Component<{ it: Item; sessionID: string; rev: number }> {
+  shouldComponentUpdate(n: { it: Item; sessionID: string; rev: number }) {
+    return n.it !== this.props.it || n.sessionID !== this.props.sessionID || n.rev !== this.props.rev;
+  }
+  render() {
+    return <ItemView it={this.props.it} sessionID={this.props.sessionID} />;
+  }
 }
 
 function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
@@ -2395,7 +2448,9 @@ function Composer({
               readOnly
                 ? "Read-only: take over to send messages ( / commands like /find and /timeline still work)"
                 : busy
-                  ? "Add a follow-up (queued until the agent is done)…"
+                  ? st.active?.compacting
+                    ? "Compacting context… a message sent now is queued until it's done"
+                    : "Add a follow-up (queued until the agent is done)…"
                   : "Ask OpenCode to change, explain or fix something…  ( / for commands)"
             }
             value={text}
@@ -2538,7 +2593,13 @@ function Composer({
           <AgentsButton tree={st.agentTree} onClick={onAgents} />
           <JobsButton jobs={st.jobs} tree={st.agentTree} readOnly={readOnly} onOpenAgent={onOpenAgent} />
           <span class="spacer" />
-          {st.active && <ContextLine view={st.active} limit={contextLimit(st, model)} />}
+          {st.active?.compacting ? (
+            <span class="compacting-pill" title="opencode is summarizing the conversation to free up context. Messages you send now are queued.">
+              <span class="agent-dot on" /> Compacting context…
+            </span>
+          ) : (
+            st.active && <ContextLine view={st.active} limit={contextLimit(st, model)} />
+          )}
         </div>
       </div>
     </div>
