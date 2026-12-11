@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- Going back from a subagent's transcript returns the conversation to where you left it (or to the end, if you were following it or that part is gone), instead of sometimes jumping to the top. Each subagent page also remembers its place.
+
 ## 0.10.1
 
 - Much less lag with many subagents, especially over Remote-SSH: each update to a tab now carries only what changed (the items that changed, plus model, agent and session lists only when they change) instead of the whole conversation and the open subagent page. With 8–12 subagents streaming this cut traffic to the tab from 1.4–3.6 MB/s to 45–100 KB/s. Clicks, page switches and replies no longer wait behind that backlog, and the tab redraws only the transcript items that changed.

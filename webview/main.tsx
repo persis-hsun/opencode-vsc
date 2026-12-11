@@ -1,5 +1,5 @@
 import { Component, createContext, Fragment, render, type ComponentChildren } from "preact";
-import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import "katex/dist/katex.min.css";
 import { renderMarkdown } from "./markdown";
 import type { AgentConfigEdit, AgentConfigView, AgentNode, Attachment, AttachmentView, Completion, JobView, FormAnswer, FormField, FormValue, HostToWebview, Item, SessionSummary, SessionView, SlashCommand, StateMessage, WebviewToHost } from "../src/protocol";
@@ -1098,6 +1098,38 @@ function OwnershipBanner({ st }: { st: State }) {
   );
 }
 
+/**
+ * Where each transcript was scrolled to, by session: following the end, or the item at the top of
+ * the view and how far it was scrolled past. A transcript unmounts while a subagent page is open,
+ * so this brings it back to the same place (or the end, if that item is gone).
+ */
+const scrollMemory = new Map<string, { stick: boolean; anchor?: string; offset?: number }>();
+
+function rememberScroll(id: string, el: HTMLElement, stick: boolean) {
+  if (stick) return scrollMemory.set(id, { stick: true });
+  const top = el.getBoundingClientRect().top;
+  // This runs on every scroll event, so no query over all items: turns are stacked in order, so
+  // binary-search the first turn reaching into view, then look at the few items inside it.
+  const inView = (r: DOMRect) => r.bottom > top + 1 || (r.height === 0 && r.top >= top);
+  const kids = el.firstElementChild?.children;
+  if (!kids) return;
+  let lo = 0, hi = kids.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (inView(kids[mid].getBoundingClientRect())) hi = mid;
+    else lo = mid + 1;
+  }
+  for (let i = lo; i < kids.length; i++) {
+    const turn = kids[i];
+    for (const a of Array.from(turn.tagName === "SECTION" ? turn.children : [turn])) {
+      if (!a.id.startsWith("it-")) continue;
+      const r = a.getBoundingClientRect();
+      if (inView(r)) return scrollMemory.set(id, { stick: false, anchor: a.id, offset: r.top - top });
+    }
+  }
+  scrollMemory.set(id, { stick: true });
+}
+
 function Transcript({
   s,
   find,
@@ -1138,6 +1170,31 @@ function Transcript({
     }
     if (id !== stuckID) setStuckID(id);
   };
+  // Back to where this transcript was (see scrollMemory); runs before the follow-the-end effect below.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const m = scrollMemory.get(s.id);
+    const a = m && !m.stick && m.anchor ? document.getElementById(m.anchor) : null;
+    if (el && a) {
+      el.scrollTop += a.getBoundingClientRect().top - el.getBoundingClientRect().top - (m!.offset ?? 0);
+      stick.current = false;
+      autoTop.current = el.scrollTop;
+    } else {
+      stick.current = true;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+        autoTop.current = el.scrollTop;
+        // Again once layout has settled, so a late layout can't leave it at the top.
+        requestAnimationFrame(() => {
+          if (stick.current && ref.current) {
+            ref.current.scrollTop = ref.current.scrollHeight;
+            autoTop.current = ref.current.scrollTop;
+          }
+        });
+      }
+    }
+    if (el) updateStuck(el);
+  }, [s.id]);
   const hits = find ? findHits(s, find.query) : [];
   const current = hits.length ? hits[Math.min(find!.idx, hits.length - 1)] : null;
   const target = jump ?? current;
@@ -1170,6 +1227,7 @@ function Transcript({
         if (atBottom) stick.current = true;
         if (stick.current) autoTop.current = el.scrollTop;
         updateStuck(el);
+        rememberScroll(s.id, el, stick.current);
       }}
     >
       <div class="column">
