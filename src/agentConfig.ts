@@ -134,15 +134,25 @@ function editMarkdown(text: string, set: Record<string, string | number | boolea
     if (b.key && b.key in set) {
       done.add(b.key);
       const v = set[b.key];
-      if (v !== undefined) out.push(`${b.key}: ${fmt(v)}`);
+      const orig = lines.slice(b.start, b.end);
+      // An unchanged single-line value keeps its line as written (quoting, spacing, trailing comment).
+      if (v !== undefined && orig.length === 1 && sameScalar(orig[0], v)) out.push(orig[0]);
+      else if (v !== undefined) out.push(`${b.key}: ${fmt(v)}`);
       continue;
     }
     out.push(...lines.slice(b.start, b.end));
   }
   for (const [k, v] of Object.entries(set)) if (!done.has(k) && v !== undefined) out.push(`${k}: ${fmt(v)}`);
   while (out.length && out[out.length - 1].trim() === "") out.pop();
-  const nextBody = system === undefined ? body : system.trim() + "\n";
+  const nextBody = system === undefined || system.trim() === body.trim() ? body : system.trim() + "\n";
   return `---\n${out.join("\n")}\n---\n${nextBody}`;
+}
+
+/** Whether a `key: value` line already holds `v` (quoted or not, ignoring a trailing # comment). */
+function sameScalar(line: string, v: string | number | boolean): boolean {
+  let raw = line.slice(line.indexOf(":") + 1).trim();
+  if (!/^["']/.test(raw)) raw = raw.replace(/\s+#.*$/, "");
+  return unquote(raw) === String(v);
 }
 
 async function readConfig(file: string): Promise<any> {

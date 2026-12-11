@@ -18,6 +18,8 @@ interface SessionState {
   context?: number;
   /** Item count when the context was last compacted; the breakdown only counts items after it. */
   compactedAt?: number;
+  /** Item id of the compaction in progress. */
+  compacting?: string;
 }
 
 export class SessionStore {
@@ -86,6 +88,13 @@ export class SessionStore {
     }
   }
 
+  /** Sessions that own at least one running job. */
+  runningJobSessions(): Set<string> {
+    const out = new Set<string>();
+    for (const j of this.jobs.values()) if (j.status === "running") out.add(j.sessionID);
+    return out;
+  }
+
   /** Jobs owned by any of these sessions: running ones, plus recently finished ones. Newest first. */
   jobsFor(sessionIDs: string[]): JobView[] {
     const ids = new Set(sessionIDs);
@@ -108,6 +117,7 @@ export class SessionStore {
       tokens: s.info.tokens as any,
       context: s.context,
       compactedAt: s.compactedAt,
+      compacting: !!s.compacting,
       items: visibleItems(s),
       children: this.children(id),
     };
@@ -171,7 +181,42 @@ export class SessionStore {
   }
 
   /** Load history once (subsequent updates come from events). */
-  async ensureLoaded(id: string) {
+  /** History loads in flight, so a session is never fetched twice at once. */
+  private loading = new Map<string, Promise<void>>();
+
+  ensureLoaded(id: string): Promise<void> {
+    if (this.sessions.get(id)?.loaded) return Promise.resolve();
+    let p = this.loading.get(id);
+    if (!p) {
+      p = this.load(id).finally(() => this.loading.delete(id));
+      this.loading.set(id, p);
+    }
+    return p;
+  }
+
+  /**
+   * Context size of a session whose history isn't loaded, from its newest messages only (the
+   * session's own `tokens` is a running total, not the current context). Cheap even for long sessions.
+   */
+  async loadContext(id: string): Promise<void> {
+    const c = this.client();
+    const s = this.sessions.get(id);
+    if (!c || !s || s.loaded || s.context !== undefined) return;
+    const r = await c.request<{ data: any[] }>("GET", `/api/session/${id}/message`, { query: { order: "desc", limit: 10 } });
+    for (const m of r.data ?? []) {
+      if (m.type === "compaction" && m.status !== "failed") return; // compacted since: unknown until the next step
+      const ctx = m.type === "assistant" ? contextOf(m.tokens) : undefined;
+      if (ctx) {
+        if (!s.loaded && s.context === undefined) {
+          s.context = ctx;
+          this.emitter.fire(id);
+        }
+        return;
+      }
+    }
+  }
+
+  private async load(id: string) {
     const c = this.client();
     if (!c) return;
     let s = this.sessions.get(id);
@@ -219,6 +264,10 @@ export class SessionStore {
       if (m.error) this.push(s, { kind: "notice", id: `${m.id}:err`, level: "error", text: String(m.error?.message ?? m.error) });
     } else if (m.type === "synthetic" && m.text) {
       this.push(s, syntheticItem(m.id, m.text, m.description, m.metadata));
+    } else if (m.type === "compaction") {
+      const status = m.status === "running" ? "running" : m.status === "failed" || m.status === "error" ? "failed" : "done";
+      this.push(s, { kind: "compaction", id: m.id, status, reason: m.reason, text: m.summary ?? "", error: m.error ? errText(m.error) : undefined });
+      if (status === "done") s.compactedAt = s.items.length;
     }
   }
 
@@ -420,11 +469,33 @@ export class SessionStore {
         }
         break;
       }
-      case "session.compaction.ended":
-        s.context = undefined; // unknown until the next step reports
-        s.compactedAt = s.items.length;
-        this.push(s, { kind: "notice", id: e.id ?? `compact:${Date.now()}`, level: "info", text: "Context compacted." });
+      case "session.compaction.started": {
+        // Whatever was streaming was cut off by the compaction; don't leave it looking live ("Thinking…").
+        for (const it of s.items) if ((it.kind === "text" || it.kind === "reasoning") && it.streaming) it.streaming = false;
+        s.compacting = d.inputID ?? e.id ?? `compact:${Date.now()}`;
+        this.push(s, { kind: "compaction", id: s.compacting!, status: "running", reason: d.reason, text: "" });
         break;
+      }
+      case "session.compaction.delta": {
+        const it = s.compacting ? this.find<"compaction">(s, s.compacting) : undefined;
+        if (it) it.text += d.text ?? "";
+        break;
+      }
+      case "session.compaction.ended":
+      case "session.compaction.failed": {
+        const ok = e.type === "session.compaction.ended";
+        const id = s.compacting ?? d.inputID ?? e.id ?? `compact:${Date.now()}`;
+        const it = this.find<"compaction">(s, id);
+        const done = { kind: "compaction" as const, id, status: ok ? ("done" as const) : ("failed" as const), reason: d.reason, text: ok ? d.text ?? it?.text ?? "" : it?.text ?? "", error: ok ? undefined : errText(d.error) };
+        if (it) Object.assign(it, done);
+        else this.push(s, done);
+        s.compacting = undefined;
+        if (ok) {
+          s.context = undefined; // unknown until the next step reports
+          s.compactedAt = s.items.length;
+        }
+        break;
+      }
       case "session.synthetic":
         if (d.text) this.push(s, syntheticItem(e.id ?? `syn:${Date.now()}`, d.text, d.description, d.metadata));
         break;

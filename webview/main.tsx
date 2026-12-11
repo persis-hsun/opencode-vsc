@@ -104,7 +104,7 @@ function App() {
           onBack={back}
           crumbs={crumbs(pages, st)}
           title={v?.title ?? node?.title ?? "Subagent"}
-          status={node ?? (v && { busy: v.busy })}
+          status={node ? { busy: node.busy || !!v?.busy, waiting: node.waiting } : v && { busy: v.busy }}
           tags={[node?.agent ?? v?.agent, node?.branch].filter(Boolean) as string[]}
           action={
             (v?.busy || node?.busy) && st.ownership.state === "owner" ? (
@@ -122,7 +122,11 @@ function App() {
           <div class="center muted">Loading transcript…</div>
         )}
         <div class="column">
-          <div class="muted small subagent-foot">Subagents work on their own; their final reply is delivered to the parent conversation.</div>
+          <div class="muted small subagent-foot">
+            <span>Subagents work on their own; their final reply is delivered to the parent conversation.</span>
+            <span class="spacer" />
+            {v && <ContextLine view={v} limit={contextLimit(st, v.model)} />}
+          </div>
         </div>
       </div>
     );
@@ -145,13 +149,15 @@ function App() {
       {st.active && find && <FindBar s={st.active} find={find} setFind={setFind} />}
       {st.active ? (
         <AgentCtx.Provider value={{ tree: st.agentTree, open: openAgent }}>
-          <Transcript s={st.active} find={find} jump={jump} onJumped={() => setJump(null)} onOpenAgent={openAgent} />
+          <Transcript s={st.active} find={find} jump={jump} onJumped={() => setJump(null)} onOpenAgent={openAgent} canBackground={st.ownership.state === "owner"} />
         </AgentCtx.Provider>
       ) : <Welcome st={st} onPick={pickSession} />}
       {st.active && (st.ownership.state === "other" || st.ownership.state === "none") && <OwnershipBanner st={st} />}
       <Composer st={st} onOpenAgent={openAgent} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
-      {page.kind === "agents" && <AgentsModal tree={st.agentTree} onOpen={openAgent} onClose={back} onConfigure={() => push({ kind: "agentConfig" })} />}
+      {page.kind === "agents" && (
+        <AgentsModal tree={st.agentTree} limitOf={(m) => contextLimit(st, m)} onOpen={openAgent} onClose={back} onConfigure={() => push({ kind: "agentConfig" })} />
+      )}
       {page.kind === "agentConfig" && <AgentConfigModal st={st} onBack={back} />}
     </div>
   );
@@ -444,6 +450,8 @@ function itemText(it: Item): string {
       return `${it.description ?? ""}\n${it.text}`;
     case "jobResult":
       return `${it.title}\n${it.text}`;
+    case "compaction":
+      return `context compacted\n${it.text}`;
     case "form":
       return [it.title, ...it.fields.flatMap((f) => [f.title, f.description, ...(f.options ?? []).map((o) => o.label)])].filter(Boolean).join("\n");
   }
@@ -489,6 +497,15 @@ const AgentCtx = createContext<{ tree?: AgentNode; open: (id: string) => void }>
 
 type Page = { kind: "chat" } | { kind: "agents" } | { kind: "agentConfig" } | { kind: "agent"; id: string };
 
+/** Working, or waiting on its own background jobs: either way it isn't done, so it keeps the green light. */
+function live(n: { busy: boolean; waiting?: boolean }) {
+  return n.busy || !!n.waiting;
+}
+function stateOf(n: AgentNode, doneWord = "idle") {
+  return n.busy ? "working" : n.waiting ? "waiting" : n.failed ? "failed" : doneWord;
+}
+const WAITING_TIP = "Waiting for its background tasks to finish before its final reply";
+
 function flatten(n: AgentNode | undefined): AgentNode[] {
   return n ? n.children.flatMap((c) => [c, ...flatten(c)]) : [];
 }
@@ -526,17 +543,26 @@ function AgentsIcon() {
 /** Top-bar button: subagent count with a green light while any is working, grey when all are idle. */
 function AgentsButton({ tree, onClick }: { tree?: AgentNode; onClick: () => void }) {
   const all = flatten(tree);
-  const active = all.filter((a) => a.busy).length;
+  const active = all.filter(live).length;
+  const working = all.filter((a) => a.busy).length;
   return (
     <button
       class={`ghost agents-btn ${active ? "active" : ""}`}
       onClick={onClick}
-      title={`${active} working · ${all.length} subagent${all.length === 1 ? "" : "s"} in total — click for the overview`}
+      title={
+        active
+          ? `${working} working · ${active - working} waiting — click for the subagent overview`
+          : `No subagent is active (${all.length} in this conversation) — click for the subagent overview`
+      }
     >
       <span class={`agent-dot ${active ? "on" : ""}`} />
       <AgentsIcon />
-      <span class="agents-count">{active ? active : all.length}</span>
-      <span class="muted agents-label">{active ? "working" : all.length ? "idle" : "subagents"}</span>
+      {active > 0 && (
+        <>
+          <span class="agents-count">{active}</span>
+          <span class="muted agents-label">active</span>
+        </>
+      )}
     </button>
   );
 }
@@ -552,7 +578,7 @@ function PageHeader({
   onBack: () => void;
   crumbs: string[];
   title: string;
-  status?: { busy: boolean };
+  status?: { busy: boolean; waiting?: boolean };
   tags?: string[];
   action?: any;
 }) {
@@ -572,7 +598,8 @@ function PageHeader({
             ))}
           </div>
           <div class="ph-title">
-            {status && <span class={`agent-dot ${status.busy ? "on" : ""}`} title={status.busy ? "Working" : "Idle"} />}
+            {status && <span class={`agent-dot ${live(status) ? "on" : ""}`} title={status.busy ? "Working" : status.waiting ? WAITING_TIP : "Idle"} />}
+            {status?.waiting && !status.busy && <span class="tag waiting" title={WAITING_TIP}>waiting</span>}
             <span class="tb-title">{title}</span>
             {tags?.map((t) => (
               <span class="tag">{t}</span>
@@ -590,9 +617,28 @@ function truncate(s: string, n: number) {
 }
 
 /** Centered window with the subagent tree drawn as a diagram (cards joined by connector lines). */
-function AgentsModal({ tree, onOpen, onClose, onConfigure }: { tree?: AgentNode; onOpen: (id: string) => void; onClose: () => void; onConfigure: () => void }) {
+type LimitOf = (m?: { providerID: string; id: string }) => number | undefined;
+
+function AgentsModal({
+  tree,
+  limitOf,
+  onOpen,
+  onClose,
+  onConfigure,
+}: {
+  tree?: AgentNode;
+  limitOf: LimitOf;
+  onOpen: (id: string) => void;
+  onClose: () => void;
+  onConfigure: () => void;
+}) {
   const all = flatten(tree);
-  const active = all.filter((a) => a.busy).length;
+  // Subagents whose history isn't loaded have no context size yet; have the host load them.
+  useEffect(() => send({ type: "loadAgentContexts" }), []);
+  const working = all.filter((a) => a.busy).length;
+  const waiting = all.filter((a) => !a.busy && a.waiting).length;
+  const failed = all.filter((a) => !live(a) && a.failed).length;
+  const idle = all.length - working - waiting - failed;
   return (
     <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div class="modal agents-modal" role="dialog" aria-label="Subagents">
@@ -600,7 +646,12 @@ function AgentsModal({ tree, onOpen, onClose, onConfigure }: { tree?: AgentNode;
           <AgentsIcon />
           <span class="modal-title">Subagents</span>
           <span class="muted small">
-            <span class={`agent-dot ${active ? "on" : ""}`} /> {active} working · {all.length - active} idle · {all.length} total
+            <span class="agents-states">
+              <span><span class="agent-dot on" /> {working} working</span>
+              <span><span class="agent-dot on" /> {waiting} waiting</span>
+              <span><span class="agent-dot" /> {idle} idle</span>
+              <span><span class="agent-dot failed" /> {failed} failed</span>
+            </span>
           </span>
           <span class="spacer" />
           <button class="secondary" onClick={onConfigure} title="Configure the subagents opencode can use (opencode.json)">
@@ -614,7 +665,7 @@ function AgentsModal({ tree, onOpen, onClose, onConfigure }: { tree?: AgentNode;
           {tree && all.length ? (
             <div class="otree">
               <ul>
-                <TreeNode n={tree} onOpen={onOpen} root />
+                <TreeNode n={tree} onOpen={onOpen} limitOf={limitOf} root />
               </ul>
             </div>
           ) : (
@@ -622,8 +673,9 @@ function AgentsModal({ tree, onOpen, onClose, onConfigure }: { tree?: AgentNode;
           )}
         </div>
         <div class="modal-foot muted small">
-          <span><span class="agent-dot on" /> working</span>
+          <span><span class="agent-dot on" /> working / waiting</span>
           <span><span class="agent-dot" /> idle</span>
+          <span><span class="agent-dot failed" /> failed</span>
           <span>Click a node to open its transcript</span>
         </div>
       </div>
@@ -931,23 +983,43 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
   );
 }
 
-function TreeNode({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => void; root?: boolean }) {
+function TreeNode({ n, onOpen, limitOf, root }: { n: AgentNode; onOpen: (id: string) => void; limitOf: LimitOf; root?: boolean }) {
   const [open, setOpen] = useState(true);
   const kids = n.children;
+  const limit = limitOf(n.model);
+  const pct = n.context && limit ? Math.min(100, Math.round((n.context / limit) * 100)) : undefined;
+  const level = pct == null ? "" : pct >= 90 ? "crit" : pct >= 70 ? "warn" : "";
+  const state = stateOf(n);
   return (
-    <li class={n.busy ? "busy" : ""}>
-      <div class={`onode ${root ? "root" : ""} ${n.busy ? "on" : ""}`} onClick={() => onOpen(n.id)} title={`${n.title}\n${n.directory}`}>
+    <li class={live(n) ? "busy" : ""}>
+      <div
+        class={`onode ${root ? "root" : ""} ${live(n) ? "on" : ""}`}
+        onClick={() => onOpen(n.id)}
+        title={`${n.title}\n${state}${n.updated ? ` · ${ago(n.updated)}` : ""}${n.model ? `\n${n.model.providerID}/${n.model.id}` : ""}\n${n.directory}`}
+      >
         <div class="onode-head">
-          <span class={`agent-dot ${n.busy ? "on" : n.failed ? "failed" : ""}`} />
+          <span class={`agent-dot ${live(n) ? "on" : n.failed ? "failed" : ""}`} />
           <span class="onode-title">{n.title}</span>
         </div>
         <div class="onode-meta">
-          {root ? <span class="tag">this conversation</span> : n.agent && <span class="tag">{n.agent}</span>}
+          {!root && n.agent && <span class="tag">{n.agent}</span>}
           {n.branch && <span class="tag branch">⎇ {n.branch}</span>}
+          {n.waiting && !n.busy && <span class="tag waiting" title={WAITING_TIP}>waiting</span>}
         </div>
-        <div class="onode-state muted">
-          {n.busy ? "working" : n.failed ? "failed" : "idle"}
-          {n.updated ? ` · ${ago(n.updated)}` : ""}
+        <div class={`onode-state muted ctx-label ${level}`}>
+          {n.context ? (
+            <>
+              {pct != null && (
+                <span class="ctx-meter">
+                  <span style={{ width: `${pct}%` }} />
+                </span>
+              )}
+              {fmt(n.context)}
+              {limit ? ` / ${fmt(limit)}` : ""} context{pct != null ? ` (${pct}%)` : ""}
+            </>
+          ) : (
+            "context —"
+          )}
         </div>
       </div>
       {kids.length > 0 && (
@@ -962,7 +1034,7 @@ function TreeNode({ n, onOpen, root }: { n: AgentNode; onOpen: (id: string) => v
       {open && kids.length > 0 && (
         <ul>
           {kids.map((c) => (
-            <TreeNode n={c} onOpen={onOpen} />
+            <TreeNode n={c} onOpen={onOpen} limitOf={limitOf} />
           ))}
         </ul>
       )}
@@ -996,6 +1068,7 @@ function Transcript({
   onJumped,
   nested,
   onOpenAgent,
+  canBackground,
 }: {
   s: SessionView;
   find: { query: string; idx: number } | null;
@@ -1004,8 +1077,14 @@ function Transcript({
   /** Shown as a subagent page inside a tab (the page header handles navigation). */
   nested?: boolean;
   onOpenAgent: (id: string) => void;
+  /** Offer "move to background" under the running tool calls (this tab owns the session). */
+  canBackground?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // The button sits right under the last tool call that is still running.
+  const lastRunning = canBackground && s.busy
+    ? [...s.items].reverse().find((i) => i.kind === "tool" && (i.status === "running" || i.status === "pending"))?.id
+    : undefined;
   // Follow new output only while the user is at the bottom. Any move up (wheel, touchpad, keys,
   // scrollbar) detaches; scrolling back to the end re-attaches. `autoTop` is where we last scrolled
   // to ourselves, so our own scrolling isn't mistaken for the user's.
@@ -1063,36 +1142,56 @@ function Transcript({
           <div class="muted">{s.directory}</div>
         </div>
       )}
-      {s.items.map((it) => {
-        const cls = `item ${hits.includes(it.id) ? "hit" : ""} ${it.id === current || it.id === jump ? "current" : ""}`;
-        if (it.kind !== "user")
-          return (
-            <div key={it.id} id={`it-${it.id}`} class={cls}>
-              <ItemView it={it} sessionID={s.id} />
-            </div>
-          );
-        // Prompts stick to the top while you scroll through their answer (each later prompt covers the
-        // earlier one). The zero-height anchor marks where the prompt really is, for jumping back to it.
-        return (
-          <Fragment key={it.id}>
-            <div id={`it-${it.id}`} class="prompt-anchor" />
-            <div class={`${cls} prompt-sticky ${it.id === stuckID ? "stuck" : ""}`}>
-              <UserPrompt
-                text={it.text}
-                files={it.files}
-                onJump={() => {
-                  stick.current = false;
-                  document.getElementById(`it-${it.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
-                }}
-              />
-            </div>
-          </Fragment>
-        );
-      })}
-      {s.busy && <div class="working">Working…</div>}
+      {turns(s.items).map((turn) => (
+        // A prompt and its answer form one block, so the prompt sticks only while its own answer is on
+        // screen and is pushed up before the next prompt arrives (prompts never stack on each other).
+        <section key={turn[0].id} class="turn">
+          {turn.map((it) => {
+            const cls = `item ${hits.includes(it.id) ? "hit" : ""} ${it.id === current || it.id === jump ? "current" : ""}`;
+            if (it.kind !== "user")
+              return (
+                <div key={it.id} id={`it-${it.id}`} class={cls}>
+                  <ItemView it={it} sessionID={s.id} />
+                  {it.id === lastRunning && (
+                    <button class="ghost bg-btn" onClick={() => send({ type: "background" })} title="Move the running tools to the background and let the agent continue (Ctrl+B)">
+                      ⤓ Move to background
+                    </button>
+                  )}
+                </div>
+              );
+            // The zero-height anchor marks where the prompt really is, for jumping back to it.
+            return (
+              <Fragment key={it.id}>
+                <div id={`it-${it.id}`} class="prompt-anchor" />
+                <div class={`${cls} prompt-sticky ${it.id === stuckID ? "stuck" : ""}`}>
+                  <UserPrompt
+                    text={it.text}
+                    files={it.files}
+                    onJump={() => {
+                      stick.current = false;
+                      document.getElementById(`it-${it.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+                    }}
+                  />
+                </div>
+              </Fragment>
+            );
+          })}
+        </section>
+      ))}
+      {s.compacting ? <div class="working">Compacting context…</div> : s.busy && <div class="working">Working…</div>}
       </div>
     </div>
   );
+}
+
+/** Splits a transcript into turns: each user prompt with the items after it (items before the first prompt form their own turn). */
+function turns(items: Item[]): Item[][] {
+  const out: Item[][] = [];
+  for (const it of items) {
+    if (it.kind === "user" || !out.length) out.push([it]);
+    else out[out.length - 1].push(it);
+  }
+  return out;
 }
 
 /** A user prompt: long ones are clamped with an Expand button on hover; clicking elsewhere jumps to it. */
@@ -1185,6 +1284,8 @@ function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
           <div class="pre">{it.text}</div>
         </details>
       );
+    case "compaction":
+      return <CompactionCard it={it} />;
     case "tool":
       return SUBAGENT_TOOLS.has(it.name) ? <SubagentCard it={it} /> : <ToolCard it={it} />;
     case "subagentResult":
@@ -1428,9 +1529,9 @@ function SubagentCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
   const desc = input.description ?? input.name ?? node?.title ?? (typeof input.task === "string" ? input.task.split("\n")[0] : "Subagent");
   const agent = input.agent ?? node?.agent;
   const followUp = !!input.sessionID;
-  const working = node ? node.busy : it.status === "pending" || it.status === "running";
+  const working = node ? live(node) : it.status === "pending" || it.status === "running";
   const failed = it.status === "error" || (!working && !!node?.failed);
-  const state = failed ? "failed" : !sid ? "starting…" : working ? "working" : "done";
+  const state = failed ? "failed" : !sid ? "starting…" : node?.waiting && !node.busy ? "waiting" : working ? "working" : "done";
   const prompt: string | undefined = input.prompt ?? input.task;
   return (
     <div class={`subagent-card ${working ? "on" : ""} ${failed ? "failed" : ""} ${sid ? "clickable" : ""}`} onClick={() => sid && open(sid)} title={sid ? "Open the subagent's transcript" : ""}>
@@ -1615,7 +1716,7 @@ function JobGroup({ n, depth, ctx, launched }: { n: AgentNode; depth: number; ct
   const all = ctx.subtreeJobs(n);
   if (!all.length && !launched) return null;
   const run = all.filter((j) => j.status === "running").length;
-  const state = n.busy ? "working" : n.failed ? "failed" : "done";
+  const state = stateOf(n, "done");
   const summary = !all.length
     ? state
     : `${state} · ${run ? `${run} running` : ""}${run && all.length - run ? ", " : ""}${all.length - run ? `${all.length - run} finished` : ""}`;
@@ -1630,7 +1731,7 @@ function JobGroup({ n, depth, ctx, launched }: { n: AgentNode; depth: number; ct
         title={`${n.title}\n${expandable ? `Click to ${isOpen ? "collapse" : "expand"}` : "Click to open the transcript"}`}
       >
         <span class="job-chev">{expandable ? (isOpen ? "▾" : "▸") : ""}</span>
-        <span class={`agent-dot ${n.busy ? "on" : n.failed ? "failed" : ""}`} />
+        <span class={`agent-dot ${live(n) ? "on" : n.failed ? "failed" : ""}`} />
         <span class="job-group-title">{n.title}</span>
         {n.agent && <span class="tag">{n.agent}</span>}
         <span class="job-time muted">{summary}</span>
@@ -1666,6 +1767,32 @@ function JobRow({ j, ctx }: { j: JobView; ctx: JobListCtx }) {
         </button>
       )}
     </div>
+  );
+}
+
+/** Context compaction: live while the summary is written, then the summary (collapsed). */
+function CompactionCard({ it }: { it: Extract<Item, { kind: "compaction" }> }) {
+  const running = it.status === "running";
+  const label = running
+    ? "Compacting context…"
+    : it.status === "failed"
+      ? "Compaction failed"
+      : "Context compacted";
+  return (
+    <details class={`compaction ${it.status}`} open={running && !!it.text}>
+      <summary>
+        <span class={`agent-dot ${running ? "on" : it.status === "failed" ? "failed" : ""}`} />
+        <span>{label}</span>
+        {it.reason && <span class="tag">{it.reason}</span>}
+        {!running && it.text && <span class="muted small">summary</span>}
+      </summary>
+      {it.error && <div class="pre small err">{it.error}</div>}
+      {it.text && (
+        <div class="compaction-body">
+          <Markdown text={it.text} />
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -2396,11 +2523,6 @@ function Composer({
                 send({ type: "setModel", providerID, id, variant: variant && next?.variants.includes(variant) ? variant : null });
               }}
             />
-            {busy && !readOnly && st.active?.items.some((i) => i.kind === "tool" && (i.status === "running" || i.status === "pending")) && (
-              <button class="ghost bg-btn" onClick={() => send({ type: "background" })} title="Move the running tools to the background and let the agent continue (Ctrl+B)">
-                ⤓ Background
-              </button>
-            )}
             {busy ? (
               <button class="send stop" onClick={() => send({ type: "interrupt" })} title="Stop (Esc)">
                 ■

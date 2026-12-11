@@ -30,6 +30,8 @@ export class OpencodeError extends Error {
 
 type Query = Record<string, string | number | boolean | undefined>;
 
+const GET_TIMEOUT_MS = 60_000;
+
 export class OpencodeClient {
   private auth: string;
 
@@ -65,7 +67,9 @@ export class OpencodeClient {
         ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
       },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal,
+      // Reads fail after a minute instead of leaving a "Loading…" up for minutes. Writes may take
+      // longer (generate, plugin update, connecting an integration), so they get no limit.
+      signal: opts.signal ?? (method === "GET" ? AbortSignal.timeout(GET_TIMEOUT_MS) : undefined),
     });
     const text = await res.text();
     const body = text ? safeJson(text) : undefined;
@@ -127,6 +131,7 @@ export class OpencodeClient {
     return (await this.request<{ data: SessionInfo }>("POST", "/api/session", { body: payload })).data;
   }
   async messages(sessionID: string): Promise<any[]> {
+    const PAGE = 200;
     const out: any[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 50; i++) {
@@ -134,11 +139,12 @@ export class OpencodeClient {
       const r = await this.request<{ data: any[]; cursor?: { previous?: string | null; next?: string | null } }>(
         "GET",
         `/api/session/${sessionID}/message`,
-        { query: cursor ? { limit: 200, cursor } : { order: "asc", limit: 200 } },
+        { query: cursor ? { limit: PAGE, cursor } : { order: "asc", limit: PAGE } },
       );
       out.push(...r.data);
       const next = r.cursor?.next;
-      if (!next || r.data.length === 0) break;
+      // A short page is the last one (the server still returns a cursor, which would cost an empty extra request).
+      if (!next || r.data.length < PAGE) break;
       cursor = next;
     }
     return out;

@@ -6,6 +6,8 @@ export type Item =
   | { kind: "user"; id: string; text: string; time: number; files?: AttachmentView[] }
   | { kind: "text"; id: string; text: string; streaming: boolean }
   | { kind: "reasoning"; id: string; text: string; streaming: boolean }
+  /** Context compaction: `text` is the summary (streams in while running). */
+  | { kind: "compaction"; id: string; status: "running" | "done" | "failed"; reason?: "auto" | "manual"; text: string; error?: string }
   | {
       kind: "tool";
       id: string;
@@ -165,6 +167,8 @@ export interface SessionView {
   context?: number;
   /** Index into items where the last compaction happened. */
   compactedAt?: number;
+  /** A context compaction is running. */
+  compacting?: boolean;
   items: Item[];
   children: SessionSummary[];
 }
@@ -175,8 +179,14 @@ export interface AgentNode {
   title: string;
   agent?: string;
   busy: boolean;
+  /** Not generating, but a background job it started (shell, subagent) is still running, so its final reply is still to come. */
+  waiting?: boolean;
   /** Its last run failed (Session.Info.outcome). */
   failed?: boolean;
+  /** Current context size in tokens (unknown until its history is loaded or a step finishes). */
+  context?: number;
+  /** Its model, for the context limit. */
+  model?: { providerID: string; id: string };
   updated: number;
   directory: string;
   /** Set for agents spawned into a git worktree. */
@@ -281,6 +291,8 @@ export type WebviewToHost =
   | { type: "background" }
   | { type: "cancelJob"; id: string }
   | { type: "getAgentConfig" }
+  /** Load the subagents' histories so the diagram can show their context sizes. */
+  | { type: "loadAgentContexts" }
   /** Write subagent edits into the config file, then reload; replies "agentConfigSaved". */
   | { type: "saveAgentConfig"; edits: AgentConfigEdit[]; removed: string[] }
   | { type: "slash"; name: string; args: string }

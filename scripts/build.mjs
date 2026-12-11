@@ -1,6 +1,6 @@
 import * as esbuild from "esbuild";
 const watch = process.argv.includes("--watch");
-const common = { bundle: true, sourcemap: true, logLevel: "info" };
+const common = { bundle: true, sourcemap: true, minify: !watch, logLevel: "info" };
 const ctxs = await Promise.all([
   esbuild.context({ ...common, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js",
     platform: "node", format: "cjs", target: "node20", external: ["vscode", "bufferutil", "utf-8-validate"] }),

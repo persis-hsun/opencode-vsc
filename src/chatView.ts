@@ -8,7 +8,8 @@ import { loadAgentConfig, saveAgentConfig } from "./agentConfig";
 import { MAX_ATTACHMENT_BYTES, parseUri, resolveUris, toWire } from "./attachments";
 import type { AgentOption, Attachment, HostToWebview, ModelOption, SlashCommand, WebviewToHost } from "./protocol";
 import { claim, ownerOf, release } from "./ownership";
-import type { AgentNode, Ownership } from "./protocol";
+import type { Ownership } from "./protocol";
+import { buildAgentTree, descendantIDs } from "./agentTree";
 import { completeArgs, mergeCommands } from "./slash";
 import type { SessionStore } from "./store";
 import type { WorktreeAgents } from "./worktrees";
@@ -170,6 +171,8 @@ export class ChatPanel {
   private pendingModel?: ModelRef;
   /** Subagent session shown in this tab (read-only view; ownership stays with sessionID). */
   private viewID?: string;
+  /** A "loadAgentContexts" round is running. */
+  private loadingContexts = false;
   private poller: NodeJS.Timeout;
   private lastSeenUpdated?: number;
   private lastOwnWrite = 0;
@@ -256,7 +259,7 @@ export class ChatPanel {
       commands: h.commands,
       ownership: this.sessionID ? this.ownership : { state: "owner" },
       pendingAgent: this.pendingAgent,
-      agentTree: this.sessionID ? this.agentTree(this.sessionID) : undefined,
+      agentTree: this.sessionID ? buildAgentTree(h.store, h.worktrees.list(), this.sessionID) : undefined,
       viewing: this.viewID ? h.store.view(this.viewID) : undefined,
       panelToken: this.token,
       workspaceDirs: (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
@@ -304,27 +307,6 @@ export class ChatPanel {
     this.lastSeenUpdated = undefined;
     this.schedule(0);
     if (!byThisTab) void vscode.window.showInformationMessage(`The session open in an OpenCode tab was ${how} elsewhere.`);
-  }
-
-  private agentTree(id: string, depth = 0): AgentNode {
-    const h = this.host;
-    const v = h.store.get(id);
-    const wt = h.worktrees.list().find((a) => a.sessionID === id);
-    // Spawn order (creation time), so nodes keep their place while they run.
-    const created = (sid: string) => h.store.get(sid)?.info.time.created ?? 0;
-    const kids = depth < 8 ? h.store.children(id).sort((a, b) => created(a.id) - created(b.id) || a.id.localeCompare(b.id)) : [];
-    return {
-      id,
-      title: v?.info.title ?? wt?.name ?? "Untitled",
-      agent: v?.info.agent,
-      busy: !!v?.busy,
-      failed: !v?.busy && (v?.info as any)?.outcome === "failed",
-      updated: v?.info.time.updated ?? 0,
-      directory: v?.info.location.directory ?? "",
-      branch: wt?.branch,
-      worktreeState: wt?.state,
-      children: kids.map((k) => this.agentTree(k.id, depth + 1)),
-    };
   }
 
   async selectSession(id: string | undefined) {
@@ -515,6 +497,18 @@ export class ChatPanel {
       case "getThumb": {
         const msg: HostToWebview = { type: "thumb", id: m.id, uri: h.store.thumbs.get(m.id) };
         void this.panel.webview.postMessage(msg);
+        return;
+      }
+      case "loadAgentContexts": {
+        if (!this.sessionID || this.loadingContexts) return; // reopening the box doesn't start another round
+        this.loadingContexts = true;
+        try {
+          // A few at a time; each asks only for that subagent's newest messages.
+          const ids = descendantIDs(h.store, this.sessionID).filter((id) => h.store.get(id)?.context === undefined && !h.store.get(id)?.loaded);
+          for (let i = 0; i < ids.length; i += 4) await Promise.all(ids.slice(i, i + 4).map((id) => h.store.loadContext(id).catch(() => undefined)));
+        } finally {
+          this.loadingContexts = false;
+        }
         return;
       }
       case "getAgentConfig": {
@@ -777,7 +771,7 @@ export class ChatPanel {
         await vscode.commands.executeCommand("opencodeVsc.restartServer");
         return;
       case "settings":
-        await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:local.opencode-vsc");
+        await vscode.commands.executeCommand("workbench.action.openSettings", "opencodeVsc.");
         return;
       case "skills": {
         const r = await c.request<any>("GET", "/api/skill");
@@ -1198,9 +1192,6 @@ async function askForm(fields: any[] | undefined): Promise<Record<string, string
 
 type TabStatus = "idle" | "working" | "action" | "done";
 
-function descendantIDs(store: SessionStore, id: string): string[] {
-  return store.children(id).flatMap((c) => [c.id, ...descendantIDs(store, c.id)]);
-}
 function countDescendants(store: SessionStore, id: string): number {
   return descendantIDs(store, id).length;
 }

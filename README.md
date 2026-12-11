@@ -1,15 +1,32 @@
-# OpenCode VSC (prototype)
+# OpenCode VSC (unofficial)
 
-[MIT License](LICENSE)
+> **Unofficial.** A community extension, not made by or affiliated with the opencode project. It's a front end for the [opencode](https://github.com/anomalyco/opencode) server you install yourself.
 
-A Claude Code–style VS Code / VSCodium extension that uses a local **opencode** server as its agent backend. It works with self-hosted models through LiteLLM or vLLM.
+[MIT License](LICENSE) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/persis-hsun/opencode-vsc/issues)
+
+A chat panel for VS Code and VSCodium that uses a local **opencode** server as its agent backend: chat tabs, tool cards, a live subagent diagram, background jobs, worktree agents, file and image attachments, and a reasoning-effort slider. It works with any model opencode supports, including self-hosted models behind LiteLLM or vLLM.
+
+## Requirements
+
+- **opencode 2.5.x**, installed separately: `curl -fsSL https://opencode.ai/install | bash`, then check `opencode --version`. The extension doesn't work without it.
+- At least one model configured in `~/.config/opencode/opencode.json` (see [Model config](#model-config)), or a provider connected with `/connect`.
+- VS Code or VSCodium 1.100 or later. Remote-SSH works: install the extension on the remote side, where opencode runs.
 
 ## Install
 
-1. Install **opencode 2.5.x** (`curl -fsSL https://opencode.ai/install | bash`, then check `opencode --version`) and configure at least one model in `~/.config/opencode/opencode.json` (see [Model config](#model-config)).
-2. Download `opencode-vsc-<version>.vsix` from the [latest release](https://github.com/persis-hsun/opencode-vsc/releases/latest).
-3. Install it: `code --install-extension opencode-vsc-<version>.vsix` (or `codium …`), or **Extensions → ⋯ → Install from VSIX…**.
-4. Open a folder and click the OpenCode icon in the editor title bar (or press `Ctrl+Alt+O`).
+- **From the Extensions view:** search for **OpenCode VSC** (VSCodium and other editors that use Open VSX).
+- **From a file:** download `opencode-vsc-<version>.vsix` from the [latest release](https://github.com/persis-hsun/opencode-vsc/releases/latest), then run `codium --install-extension opencode-vsc-<version>.vsix` (or `code …`), or use **Extensions → ⋯ → Install from VSIX…**.
+
+Then open a folder and click the OpenCode icon in the editor title bar, or press `Ctrl+Alt+O`.
+
+> Upgrading from a build before 0.10.0? Those used the ID `local.opencode-vsc`; uninstall it first, since the two would clash. Settings carry over. The **Agents & Worktrees** list starts empty under the new ID; the worktrees themselves are untouched.
+
+## What it does on your machine
+
+- **Starts a local server:** `opencode serve` on 127.0.0.1 with a random password, one per window, stopped when the window closes or reloads (this interrupts any run in progress in that window). Set `opencodeVsc.serverUrl` to use a server you run yourself instead.
+- **Reads your opencode config** like the opencode CLI does. Models, providers, agents and permissions are shared with it.
+- **Writes files only when you ask:** the subagent editor saves to your opencode config or agent Markdown files and keeps the previous version as `.bak`; worktree agents create git branches (`ocv/<name>`) and worktrees.
+- **No telemetry.** The extension sends nothing anywhere except to the opencode server; where your prompts go is decided by the models you configure in opencode.
 
 ## Using it
 
@@ -19,7 +36,7 @@ If a session's folder isn't the folder open in VS Code (after `/cd`, or for a wo
 
 ### Configuring subagents
 
-The subagents pill under the input box is always shown. Click it, then **⚙ Configure**, to edit the subagents opencode can start (`agents` in `opencode.json`):
+The subagents pill under the input box is always shown: a green light and "N active" while subagents are working or waiting on background work, otherwise a grey light. Click it for the subagent diagram (each node shows its state and context use), then **⚙ Configure**, to edit the subagents opencode can start (`agents` in `opencode.json`):
 - **What you can set:** model, effort, description (the main agent reads it to decide when to use the subagent), instructions (system prompt), mode, max steps, colour, hidden and disabled.
 - **Adding and removing:** add a new subagent, delete a custom one, or reset a built-in one (`general`, `explore`) to opencode's defaults.
 - **Saving:** **Save** writes the changes to the highest-priority config file the server reads, keeps the previous file as `.bak`, reloads opencode and goes back. **‹** (or Esc) goes back without saving.
@@ -29,6 +46,12 @@ The subagents pill under the input box is always shown. Click it, then **⚙ Con
   - Deleting or resetting a Markdown agent renames its file, or the symlink to it, to `.md.bak`; nothing is deleted, and a symlink's target isn't touched.
   - Files you can't write are shown read-only.
 - **Permission rules** aren't editable here; existing ones are kept.
+- **Nested subagents** (a subagent starting its own subagents) are off by default in opencode: the nesting depth is 1, and the built-in `general` and `explore` subagents may not start subagents. To allow one level more, raise the depth and give that subagent the permission in `opencode.json`:
+  ```json
+  "experimental": { "subagent_depth": 2 },
+  "agents": { "general": { "permissions": [{ "action": "subagent", "resource": "*", "effect": "allow" }] } }
+  ```
+  Nested subagents appear in the diagram as a further column. A subagent that hands work to its own subagent may report back twice: once when it hands the work over, then with the final answer.
 - **When changes apply:** to subagents started after saving.
 
 ### Reasoning effort
@@ -49,7 +72,7 @@ opencode gives OpenAI-compatible providers (LiteLLM, vLLM) only low/medium/high.
 
 ### Background tasks
 
-- While a tool is running (e.g. a long shell command or a subagent the agent is waiting on), click **⤓ Background** next to Stop, press **Ctrl+B** (Cmd+B on macOS) in the chat tab, or type `/background` (`/bg`). The work keeps running and the agent continues; it's notified with the output when the work finishes.
+- While a tool is running (e.g. a long shell command or a subagent the agent is waiting on), click **⤓ Move to background** under the running tool card, press **Ctrl+B** (Cmd+B on macOS) in the chat tab, or type `/background` (`/bg`). The work keeps running and the agent continues; it's notified with the output when the work finishes.
 - The **⚙ N running** pill under the input box (next to the subagents pill) lists the background jobs of this session and its subagents, with elapsed time and **Cancel**. Jobs are grouped by the subagent that owns them: this session's jobs at the top, then one expandable group per subagent, nested like the subagents themselves. Each subagent appears once, in place of the job that launched it, and its header shows the subagent's own state (working, done or failed). Groups with running jobs start expanded. Only running jobs are listed; the pill hides when nothing is running in the background. Click a subagent job to open its transcript.
 - A backgrounded tool card shows "running in background", then "finished in background". The result arrives as a **Background shell finished** card containing the output.
 - Uses opencode's experimental job API (`/api/experimental/job`), which may change in a later opencode version.
@@ -143,8 +166,13 @@ opencode 2.5 uses `providers` / `package` / `settings` / `agents`. The 1.x keys 
 npm install
 npm run build          # or: npm run watch
 npm run typecheck
-# Headless integration test (needs a git repo and a working default model):
-npx esbuild scripts/smoke.ts --bundle --platform=node --outfile=/tmp/ocv-smoke.js && node /tmp/ocv-smoke.js /path/to/git/repo
+# End-to-end test of the host logic against real models (connectivity, attachments, nested subagents,
+# markdown agents, background jobs, interrupt, compaction). Run it against an ISOLATED opencode, or the
+# test sessions land in your real session list:
+npx esbuild scripts/e2e.ts --bundle --platform=node --target=node20 --alias:vscode=./scripts/vscode-stub.ts --outfile=/tmp/ocv-e2e.js
+T=$(mktemp -d)  # put a copy of your opencode.json in $T/cfg/opencode/
+XDG_CONFIG_HOME=$T/cfg XDG_DATA_HOME=$T/data XDG_STATE_HOME=$T/state XDG_CACHE_HOME=$T/cache \
+  node /tmp/ocv-e2e.js /path/to/git/repo $T/out [connect,attach,subagents,config,background,interrupt,compact]
 # Package (vsce needs Node >= 20; VSCodium's bundled node works):
 npx @vscode/vsce package --no-dependencies
 codium --install-extension opencode-vsc-<version>.vsix --force
@@ -154,15 +182,7 @@ Or press F5 in this folder to open an Extension Development Host on `/tmp/ocv-sm
 
 ## Status
 
-Verified headlessly against opencode 2.5.0 with a self-hosted model behind LiteLLM:
-- server start and auth
-- event stream
-- prompting with tool calls
-- client-MCP tool calls
-- worktree child isolation and result delivery to the parent
-- worktree removal
-
-The webview UI has not yet been tested by hand.
+Preview. Tested against opencode 2.5.0 with self-hosted models behind LiteLLM, OpenAI-compatible GPT models and the Claude Agent provider. Report problems on [GitHub](https://github.com/persis-hsun/opencode-vsc/issues).
 
 ## Roadmap
 
