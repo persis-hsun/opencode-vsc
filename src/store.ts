@@ -39,6 +39,13 @@ export class SessionStore {
 
   constructor(private client: () => OpencodeClient | undefined) {}
 
+  /**
+   * Which newly created sessions this window takes in. The opencode service is shared with other
+   * windows and the TUI, and reports every session created anywhere; without a filter, other
+   * projects' sessions would show up here. Default: all (tests, private server).
+   */
+  scope: (s: { parentID?: string; directory?: string }) => boolean = () => true;
+
   reset() {
     this.sessions.clear();
   }
@@ -389,6 +396,9 @@ export class SessionStore {
     const sid: string | undefined = d.sessionID ?? d.form?.sessionID;
 
     if (e.type === "session.created") {
+      const known = this.sessions.has(d.sessionID);
+      const parentKnown = !!d.parentID && this.sessions.has(d.parentID);
+      if (!known && !parentKnown && !this.scope({ parentID: d.parentID, directory: (d.location ?? e.location)?.directory })) return;
       this.upsertInfo({
         id: d.sessionID,
         parentID: d.parentID,

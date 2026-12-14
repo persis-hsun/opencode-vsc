@@ -45,3 +45,15 @@ export const workspace = {
     },
   },
 };
+
+/** Settings for tests: set `configValues["opencodeVsc.serverMode"] = "window"` etc. */
+export const configValues: Record<string, unknown> = {};
+(workspace as any).getConfiguration = (section: string) => ({
+  get: <T>(key: string, def?: T): T => (`${section}.${key}` in configValues ? (configValues[`${section}.${key}`] as T) : (def as T)),
+});
+(workspace as any).workspaceFolders = [];
+
+export const window = {
+  showWarningMessage: async (..._args: unknown[]) => undefined,
+  showErrorMessage: async (..._args: unknown[]) => undefined,
+};

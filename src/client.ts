@@ -36,7 +36,7 @@ export class OpencodeClient {
   private auth: string;
 
   constructor(
-    public readonly baseUrl: string,
+    public baseUrl: string,
     password: string,
     /** Default location (workspace folder). Passed as location[directory] on every request. */
     public readonly directory: string,
@@ -46,6 +46,18 @@ export class OpencodeClient {
 
   get authHeader() {
     return this.auth;
+  }
+
+  /**
+   * Called when the server can't be reached, before retrying. With the shared opencode service this
+   * re-reads where it runs (and starts it if it's gone); see ServerManager.
+   */
+  recover?: () => Promise<void>;
+
+  /** Point at a server that moved (new port or password). */
+  retarget(baseUrl: string, password: string) {
+    this.baseUrl = baseUrl;
+    this.auth = "Basic " + Buffer.from(`opencode:${password}`).toString("base64");
   }
 
   url(path: string, query: Query = {}, directory: string | null = this.directory) {
@@ -59,6 +71,21 @@ export class OpencodeClient {
     method: string,
     path: string,
     opts: { query?: Query; body?: unknown; directory?: string | null; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    try {
+      return await this.send<T>(method, path, opts);
+    } catch (e) {
+      // Nothing listening (the service restarted or moved): nothing was sent, so find it and retry once.
+      if (!this.recover || !refused(e)) throw e;
+      await this.recover().catch(() => undefined);
+      return this.send<T>(method, path, opts);
+    }
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    opts: { query?: Query; body?: unknown; directory?: string | null; signal?: AbortSignal },
   ): Promise<T> {
     const res = await fetch(this.url(path, opts.query, opts.directory === undefined ? this.directory : opts.directory), {
       method,
@@ -244,10 +271,18 @@ export class OpencodeClient {
         if (signal.aborted) return;
       }
       onState?.(false);
+      if (signal.aborted) return;
+      await this.recover?.().catch(() => undefined);
       await new Promise((r) => setTimeout(r, backoff));
       backoff = Math.min(backoff * 2, 5000);
     }
   }
+}
+
+/** The connection was refused (no server on that port), so the request never reached a server. */
+function refused(e: unknown): boolean {
+  const c = (e as any)?.cause;
+  return (e as any)?.name === "TypeError" && (c?.code === "ECONNREFUSED" || c?.code === "ConnectionRefused" || /ECONNREFUSED|Unable to connect/i.test(String(c?.message ?? c ?? "")));
 }
 
 function safeJson(text: string): unknown {

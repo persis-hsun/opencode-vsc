@@ -2,7 +2,7 @@
   "name": "opencode-vsc",
   "displayName": "OpenCode VSC (unofficial)",
   "description": "Unofficial chat UI for a local opencode server: agent chat tabs, subagent diagram, background jobs, worktree agents and self-hosted models.",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "publisher": "persis-hsun",
   "preview": true,
   "license": "MIT",
@@ -184,6 +184,19 @@
           "type": "string",
           "default": "",
           "description": "Path to the opencode binary. Empty = search PATH and ~/.opencode/bin."
+        },
+        "opencodeVsc.serverMode": {
+          "type": "string",
+          "enum": [
+            "service",
+            "window"
+          ],
+          "enumDescriptions": [
+            "Use opencode's background service (the one the opencode CLI and TUI use), started if needed. Shared by all windows; work keeps running when a window closes or reloads.",
+            "Start a private `opencode serve` for this window, stopped when the window closes or reloads (which interrupts its runs)."
+          ],
+          "default": "service",
+          "description": "Which opencode server to use. Ignored when opencodeVsc.serverUrl is set. Takes effect after OpenCode: Restart Server or a window reload."
         },
         "opencodeVsc.serverUrl": {
           "type": "string",

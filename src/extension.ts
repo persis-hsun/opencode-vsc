@@ -12,6 +12,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
   const pinned = (ctx.extension.packageJSON as any).opencode as PinnedVersion;
   const server = new ServerManager(log, pinned);
   const store = new SessionStore(() => server.client);
+  // The shared service reports sessions from every window and the TUI; take in the ones in this
+  // window's folders (subagents of known sessions are always taken in).
+  store.scope = ({ directory }) => !!directory && inWorkspace(directory);
   const worktrees = new WorktreeAgents(ctx, () => server.client, store, log);
   let events: AbortController | undefined;
   let mcp: ClientMcpBridge | undefined;
@@ -60,13 +63,14 @@ export async function activate(ctx: vscode.ExtensionContext) {
         (e) => {
           store.handle(e);
           worktrees.onEvent(e.type, e.data?.sessionID);
-          if (e.type === "permission.asked" && e.data?.sessionID !== panels.activeSessionID()) {
+          // Only for this window's sessions (the shared service reports everyone's).
+          if (e.type === "permission.asked" && store.get(e.data?.sessionID) && e.data?.sessionID !== panels.activeSessionID()) {
             void vscode.window
               .showInformationMessage(`OpenCode agent needs permission: ${e.data.action} ${e.data.resources?.join(", ")}`, "Show")
               .then((r) => r && panels.open(e.data.sessionID));
           }
           const form = e.type === "form.created" ? e.data?.form : undefined;
-          if (form && form.sessionID !== panels.activeSessionID()) {
+          if (form && store.get(form.sessionID) && form.sessionID !== panels.activeSessionID()) {
             const q = form.fields?.[0]?.description ?? form.fields?.[0]?.title ?? form.title;
             void vscode.window
               .showInformationMessage(`OpenCode agent is asking: ${q}`, "Answer")
@@ -125,6 +129,29 @@ export async function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("opencodeVsc.open", () => panels.open()),
     vscode.commands.registerCommand("opencodeVsc.openBeside", () => panels.open(undefined, vscode.ViewColumn.Beside)),
     vscode.commands.registerCommand("opencodeVsc.restartServer", async () => {
+      if (server.mode === "service") {
+        const reconnect = "Reconnect";
+        const restart = "Restart the service";
+        const pick = await vscode.window.showWarningMessage(
+          "OpenCode uses opencode's background service, shared with your other windows and the opencode TUI.",
+          {
+            modal: true,
+            detail:
+              "Reconnect: reconnect this window, nothing else is affected.\n\n" +
+              "Restart the service: stops every run in progress, in all windows and the TUI, then starts it again (for example after `opencode upgrade`).",
+          },
+          reconnect,
+          restart,
+        );
+        if (!pick) return;
+        if (pick === restart) {
+          try {
+            await server.restartService();
+          } catch (e: any) {
+            void vscode.window.showErrorMessage(`OpenCode: ${e?.message ?? e}`);
+          }
+        }
+      }
       stop();
       await ensureServer();
       panels.scheduleAll(0);
@@ -160,6 +187,15 @@ export async function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("opencodeVsc.agent.merge", withAgent((a) => worktrees.merge(a))),
     vscode.commands.registerCommand("opencodeVsc.agent.discard", withAgent((a) => worktrees.discard(a))),
   );
+}
+
+function inWorkspace(dir: string): boolean {
+  const norm = (p: string) => p.replace(/[\\/]+$/, "");
+  const d = norm(dir);
+  return (vscode.workspace.workspaceFolders ?? []).some((f) => {
+    const root = norm(f.uri.fsPath);
+    return d === root || d.startsWith(root + "/") || d.startsWith(root + "\\");
+  });
 }
 
 /** Release session ownership so other endpoints don't see a stale "active in …" banner. */

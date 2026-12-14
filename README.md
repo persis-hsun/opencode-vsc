@@ -23,7 +23,8 @@ Then open a folder and click the OpenCode icon in the editor title bar, or press
 
 ## What it does on your machine
 
-- **Starts a local server:** `opencode serve` on 127.0.0.1 with a random password, one per window, stopped when the window closes or reloads (this interrupts any run in progress in that window). Set `opencodeVsc.serverUrl` to use a server you run yourself instead.
+- **Uses opencode's background service:** the same per-user server the opencode CLI and TUI use (`opencode service`), on 127.0.0.1 with a password only you can read (`~/.local/state/opencode/service.json`). The extension starts it if it isn't running. All windows share it, and it keeps running when a window closes or reloads, so subagents and other work in progress carry on; reopen the session to pick it up again. **OpenCode: Restart Server** reconnects the window, or restarts the service (after `opencode upgrade`, for example; this stops runs everywhere). Set `opencodeVsc.serverMode` to `window` for the old behaviour (a private `opencode serve` per window, stopped with the window), or `opencodeVsc.serverUrl` to use a server you run yourself.
+- **Offers IDE tools to the model** (`ide_get_diagnostics`, `ide_get_editor_context`, `ide_spawn_worktree_agent`) while a window is open, for sessions in that window's folder. With the shared service that includes TUI sessions in the same folder; turn it off with `opencodeVsc.exposeIdeTools`.
 - **Reads your opencode config** like the opencode CLI does. Models, providers, agents and permissions are shared with it.
 - **Writes files only when you ask:** the subagent editor saves to your opencode config or agent Markdown files and keeps the previous version as `.bak`; worktree agents create git branches (`ocv/<name>`) and worktrees.
 - **No telemetry.** The extension sends nothing anywhere except to the opencode server; where your prompts go is decided by the models you configure in opencode.
@@ -91,7 +92,7 @@ opencode gives OpenAI-compatible providers (LiteLLM, vLLM) only low/medium/high.
 ## How it works
 
 ```
-Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  opencode serve (one per window)
+Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  opencode background service (shared)
  chat, tool cards,                  ServerManager       Basic auth          │
  permissions, model/agent           SessionStore        (random password)   ├─ LiteLLM / vLLM
  pickers, subagent list             WorktreeAgents                          └─ MCP, LSP, tools
@@ -101,7 +102,7 @@ Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  openc
 | File | Role |
 |---|---|
 | `src/binary.ts` | Finds the opencode binary and enforces the pinned version range |
-| `src/server.ts` | Starts `opencode serve` on a free port with `OPENCODE_SERVER_PASSWORD`, or attaches to an existing server |
+| `src/server.ts` | Attaches to opencode's background service (starting it if needed, following it if it restarts or moves), or starts a private `opencode serve` per window, or attaches to a configured server |
 | `src/client.ts` | Typed v2 API client (`/api/*`, `location[directory]` query) and SSE subscription with reconnect |
 | `src/store.ts` | Turns the v2 event stream and `/message` history into per-session transcripts |
 | `src/chatView.ts` | Chat as editor tabs (one session per tab, restored after reload): prompts, steer/queue, interrupt, permissions, model/agent switching, selection attachment |
@@ -112,7 +113,7 @@ Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  openc
 
 ### Session ownership (one endpoint at a time)
 
-Each chat tab is an endpoint with a token that survives window reloads. The owner is stored in the session's metadata (`opencodeVsc.owner`) in opencode's database, which every opencode process for the user reads. This works across VS Code windows even though each window runs its own server.
+Each chat tab is an endpoint with a token that survives window reloads. The owner is stored in the session's metadata (`opencodeVsc.owner`) in opencode's database, which every opencode process for the user reads. This works across VS Code windows, and with a private server per window too.
 
 - Opening a session that has no owner, or that this tab already owns, claims it. Otherwise the tab is read-only and shows **"Active in user@host · VSCodium · folder — Take over"**.
 - Taking over overwrites the owner. Within about a second the previous owner stops any run it had in progress and shows the banner.
@@ -143,7 +144,7 @@ The extension is built against one specific opencode version, recorded in `packa
 
 ## Model config
 
-The extension has no model config of its own: the opencode server it starts reads your normal opencode config (`~/.config/opencode/opencode.json`), so models, providers, agents and permissions are shared with the opencode CLI.
+The extension has no model config of its own: the opencode server reads your normal opencode config (`~/.config/opencode/opencode.json`), so models, providers, agents and permissions are shared with the opencode CLI.
 
 opencode 2.5 uses `providers` / `package` / `settings` / `agents`. The 1.x keys (`provider` / `npm` / `options` / `agent`) are **silently ignored**, and custom models need `modelID`. Example for an OpenAI-compatible gateway such as LiteLLM or vLLM:
 

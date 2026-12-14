@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- **One shared server, and work keeps going when a window closes.** The extension now uses opencode's background service, the same per-user server the opencode CLI and TUI use, instead of starting a server per window. All windows share it, closing or reloading a window no longer stops anything, and subagents carry on; reopen the session to see their progress. The extension starts the service if it isn't running, reconnects if it restarts, and follows it if its port changes.
+- A window only shows sessions from its own folders (and their subagents), and only asks for permissions for those, even though the service reports sessions from every window and the TUI.
+- **OpenCode: Restart Server** now asks whether to reconnect this window or restart the service, and warns that restarting stops runs in every window and the TUI.
+- New setting `opencodeVsc.serverMode`: `service` (default) or `window` for the previous private server per window. `opencodeVsc.serverUrl` still takes priority.
+
 ## 0.10.2
 
 - Going back from a subagent's transcript returns the conversation to where you left it (or to the end, if you were following it or that part is gone), instead of sometimes jumping to the top. Each subagent page also remembers its place.
