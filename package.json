@@ -2,7 +2,7 @@
   "name": "opencode-vsc",
   "displayName": "OpenCode VSC (unofficial)",
   "description": "Unofficial chat UI for a local opencode server: agent chat tabs, subagent diagram, background jobs, worktree agents and self-hosted models.",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "publisher": "persis-hsun",
   "preview": true,
   "license": "MIT",
@@ -210,7 +210,7 @@
         "opencodeVsc.model": {
           "type": "string",
           "default": "",
-          "description": "Default model as providerID/modelID, e.g. litellm/my-model. Empty = opencode default."
+          "description": "Model for new sessions as providerID/modelID, e.g. litellm/my-model. Empty = the model last used here or in the opencode TUI (with its effort level), unless the agent sets its own model; else opencode's default."
         },
         "opencodeVsc.enforceVersion": {
           "type": "boolean",

@@ -126,6 +126,7 @@ button.send:disabled { cursor: default; }
 .dd-group + .dd-group { border-top: 1px solid var(--vscode-menu-separatorBackground, var(--vscode-panel-border)); margin-top: 4px; }
 .dd-item { padding: 4px 12px 4px 6px; cursor: pointer; white-space: nowrap; display: flex; gap: 4px; }
 .dd-item .check { width: 14px; text-align: center; flex: none; }
+.dd-item .dd-detail { opacity: 0.6; font-size: 0.9em; margin-left: 6px; }
 .dd-item:hover { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
 .dd-item.sel { font-weight: 600; }
 button.send { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }

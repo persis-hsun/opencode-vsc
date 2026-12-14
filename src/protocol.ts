@@ -252,8 +252,11 @@ export interface StateMessage {
   sessions: SessionSummary[];
   active?: SessionView;
   models: ModelOption[];
+  /** Recently used models, most recent first, shared with the opencode TUI. May name models not in `models`. */
+  recentModels: { providerID: string; id: string }[];
   agents: AgentOption[];
-  defaultModel?: { providerID: string; id: string };
+  /** The model (and effort) a new session uses; opencode's default once the tab has a session. */
+  defaultModel?: { providerID: string; id: string; variant?: string };
   commands: SlashCommand[];
   ownership: Ownership;
   /** Subagent tree rooted at the tab's session. */

@@ -2622,10 +2622,7 @@ function Composer({
               setOpen={(o) => setOpenDD(o ? "model" : null)}
               title="Model"
               value={model ? `${model.providerID}/${model.id}` : ""}
-              groups={groupModels(st).map(([provider, models]) => ({
-                label: provider === "opencode" ? "OpenCode" : provider,
-                items: models.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name })),
-              }))}
+              groups={modelGroups(st)}
               badge={variant}
               footer={model && !readOnly ? <EffortSlider supported={modelOpt?.variants ?? []} value={variant} onChange={setEffort} /> : undefined}
               onPick={(v) => {
@@ -2664,7 +2661,7 @@ function Composer({
   );
 }
 
-interface DDItem { value: string; label: string; hint?: string }
+interface DDItem { value: string; label: string; hint?: string; /** Shown dimmed after the label. */ detail?: string }
 interface DDGroup { label?: string; warn?: boolean; items: DDItem[] }
 
 const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -2802,6 +2799,7 @@ function Dropdown({
                 >
                   <span class="check">{it.value === value ? "✓" : ""}</span>
                   {it.label}
+                  {it.detail && <span class="dd-detail">{it.detail}</span>}
                 </div>
               ))}
             </div>
@@ -2919,10 +2917,27 @@ function HelpOverlay({ st, onClose }: { st: State; onClose: () => void }) {
 }
 
 /** Configured providers first; opencode's hosted models last. */
-function groupModels(st: State): [string, State["models"]][] {
+function groupModels(st: State, skip?: Set<string>): [string, State["models"]][] {
   const by = new Map<string, State["models"]>();
-  for (const m of st.models) by.set(m.providerID, [...(by.get(m.providerID) ?? []), m]);
+  for (const m of st.models) if (!skip?.has(`${m.providerID}/${m.id}`)) by.set(m.providerID, [...(by.get(m.providerID) ?? []), m]);
   return [...by.entries()].sort(([a], [b]) => (a === "opencode" ? 1 : b === "opencode" ? -1 : a.localeCompare(b)));
+}
+
+/**
+ * The model picker, like the TUI's: recently used models first (the list the TUI keeps), then the
+ * rest by provider. A recent model is listed only once, under Recent.
+ */
+function modelGroups(st: State): DDGroup[] {
+  const recent = (st.recentModels ?? []).flatMap((r) => st.models.find((m) => m.providerID === r.providerID && m.id === r.id) ?? []);
+  const inRecent = new Set(recent.map((m) => `${m.providerID}/${m.id}`));
+  const providerLabel = (p: string) => (p === "opencode" ? "OpenCode" : p);
+  return [
+    ...(recent.length ? [{ label: "Recent", items: recent.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name, detail: providerLabel(m.providerID) })) }] : []),
+    ...groupModels(st, inRecent).map(([provider, models]) => ({
+      label: providerLabel(provider),
+      items: models.map((m) => ({ value: `${m.providerID}/${m.id}`, label: m.name })),
+    })),
+  ];
 }
 
 const contextLimit = (st: State, m?: { providerID: string; id: string }) =>

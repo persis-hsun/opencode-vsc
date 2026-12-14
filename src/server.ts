@@ -28,8 +28,13 @@ function freePort(): Promise<number> {
 
 /** Where opencode's background service records its address and password (readable only by you). */
 export function serviceFile(): string {
+  return path.join(stateDir(), "service.json");
+}
+
+/** opencode's per-user state directory (service.json, the TUI's model.json, locks/). */
+export function stateDir(): string {
   const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
-  return path.join(state, "opencode", "service.json");
+  return path.join(state, "opencode");
 }
 
 interface ServiceInfo {

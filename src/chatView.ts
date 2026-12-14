@@ -10,6 +10,8 @@ import type { AgentOption, Attachment, HostToWebview, ModelOption, StateMessage,
 import { claim, ownerOf, release } from "./ownership";
 import type { Ownership } from "./protocol";
 import { buildAgentTree, descendantIDs } from "./agentTree";
+import { ModelPrefs } from "./modelPrefs";
+import { stateDir } from "./server";
 import { StateEncoder } from "./stateDelta";
 import { completeArgs, mergeCommands } from "./slash";
 import type { SessionStore } from "./store";
@@ -24,8 +26,12 @@ export class ChatPanels implements vscode.Disposable {
   serverVersion?: string;
   models: ModelOption[] = [];
   agents: AgentOption[] = [];
+  /** Models set on agents in opencode's config (agent id -> model); these beat the last-used model. */
+  agentModels = new Map<string, ModelRef>();
   defaultModel?: { providerID: string; id: string };
   commands: SlashCommand[] = mergeCommands([]);
+  /** Recently used models, shared with the opencode TUI (its model.json). */
+  readonly modelPrefs = new ModelPrefs(stateDir(), () => this.scheduleAll(0));
   private panels = new Set<ChatPanel>();
   /** Untitled "/editor" prompt documents -> the tab that opened them. */
   readonly promptDocs = new Map<string, ChatPanel>();
@@ -46,7 +52,9 @@ export class ChatPanels implements vscode.Disposable {
      */
     readonly shared: () => boolean = () => false,
   ) {
+    this.modelPrefs.start();
     this.disposables.push(
+      this.modelPrefs,
       // Each tab updates as fast as the change matters to it (see ChatPanel.sessionChanged).
       store.onDidChange((id) => {
         for (const p of this.panels) p.sessionChanged(id);
@@ -118,9 +126,14 @@ export class ChatPanels implements vscode.Disposable {
     ]);
     this.commands = mergeCommands(serverCmds);
     this.models = models
-      .filter((m) => m.enabled !== false && (m.type ?? "chat") === "chat" && !/embed|bge-|rerank/i.test(`${m.id} ${m.modelID ?? ""}`))
+      // Deprecated models are hidden like the TUI does: e.g. Claude Agent keeps every model it has
+      // ever seen in its catalog and marks the ones `claude` no longer offers as deprecated.
+      .filter((m) => m.enabled !== false && m.status !== "deprecated" && (m.type ?? "chat") === "chat" && !/embed|bge-|rerank/i.test(`${m.id} ${m.modelID ?? ""}`))
       .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: m.limit?.context || undefined, input: m.capabilities?.input }));
     this.agents = agents.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name ?? a.id, mode: a.mode, description: a.description }));
+    this.agentModels = new Map(
+      agents.filter((a) => a.model?.providerID && a.model?.id).map((a) => [a.id, { providerID: a.model.providerID, id: a.model.id, ...(a.model.variant ? { variant: a.model.variant } : {}) }]),
+    );
     this.defaultModel = def ? { providerID: def.providerID, id: def.id } : undefined;
     this.scheduleAll(0);
   }
@@ -303,6 +316,7 @@ export class ChatPanel {
       sessions: h.store.summaries().filter((s) => !s.parentID),
       active,
       models: h.models,
+      recentModels: h.modelPrefs.recent.map((r) => ({ providerID: r.providerID, id: r.modelID })),
       agents: h.agents,
       defaultModel: this.sessionID ? h.defaultModel : this.newSessionModel(),
       commands: h.commands,
@@ -550,9 +564,41 @@ export class ChatPanel {
     return i > 0 ? { providerID: m.slice(0, i), id: m.slice(i + 1) } : undefined;
   }
 
-  /** What a new session in this tab will use: the tab's pick, then the setting, then opencode's default. */
+  /**
+   * The model last used, in the extension or the TUI: the most recent one that is still available,
+   * with the effort level last used with it.
+   */
+  private lastUsedModel(): ModelRef | undefined {
+    const h = this.host;
+    for (const r of h.modelPrefs.recent) {
+      const m = h.models.find((x) => x.providerID === r.providerID && x.id === r.modelID);
+      if (!m) continue;
+      const variant = h.modelPrefs.variant(r);
+      return { providerID: m.providerID, id: m.id, ...(variant && m.variants.includes(variant) ? { variant } : {}) };
+    }
+  }
+
+  /** The model set on the agent a new session would start with, if its config sets one. */
+  private agentModel(): ModelRef | undefined {
+    const h = this.host;
+    // The same default agent the webview shows.
+    const primary = h.agents.filter((a) => a.mode !== "subagent");
+    const agent = this.pendingAgent ?? (primary.find((a) => a.id === "build") ?? primary[0])?.id;
+    return agent ? h.agentModels.get(agent) : undefined;
+  }
+
+  /**
+   * The model to ask for when creating this tab's session: the tab's pick, then the opencodeVsc.model
+   * setting, then (unless the agent has its own model) the last one used. Undefined leaves it to
+   * opencode: the agent's model, or its default model.
+   */
+  private requestedModel(): ModelRef | undefined {
+    return this.pendingModel ?? this.configuredModel() ?? (this.agentModel() ? undefined : this.lastUsedModel());
+  }
+
+  /** What a new session in this tab will use. */
   private newSessionModel(): ModelRef | undefined {
-    return this.pendingModel ?? this.configuredModel() ?? this.host.defaultModel;
+    return this.requestedModel() ?? this.agentModel() ?? this.host.defaultModel;
   }
 
   private async onMessage(m: WebviewToHost) {
@@ -696,9 +742,15 @@ export class ChatPanel {
         return;
       case "setModel": {
         const ref: ModelRef = { providerID: m.providerID, id: m.id, ...(m.variant ? { variant: m.variant } : {}) };
+        const prev = this.sessionID ? h.store.view(this.sessionID)?.model : this.newSessionModel();
         if (c && this.sessionID) await this.assertOwner();
         if (c && this.sessionID) await c.switchModel(this.sessionID, ref);
         else this.pendingModel = ref;
+        // Shared with the TUI: the model's effort level is remembered, and a different model goes to
+        // the front of the recent list (an effort change alone doesn't, as in the TUI). New tabs
+        // start from these. Best effort: the switch already happened.
+        const changed = prev?.providerID !== ref.providerID || prev?.id !== ref.id;
+        void h.modelPrefs.use({ providerID: ref.providerID, modelID: ref.id }, ref.variant, { recent: changed }).catch(() => undefined);
         this.schedule(0);
         return;
       }
@@ -745,7 +797,7 @@ export class ChatPanel {
     const c = this.host.client();
     if (!c) throw new Error("opencode server is not running");
     if (!this.sessionID) {
-      const s = await c.createSession({ model: this.pendingModel ?? this.configuredModel(), agent: this.pendingAgent, directory: c.directory });
+      const s = await c.createSession({ model: this.requestedModel(), agent: this.pendingAgent, directory: c.directory });
       this.host.store.upsertInfo(s);
       this.sessionID = s.id;
       if (!this.host.shared()) {

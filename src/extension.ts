@@ -77,7 +77,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
               .showInformationMessage(`OpenCode agent is asking: ${q}`, "Answer")
               .then((r) => r && panels.open(form.sessionID));
           }
-          if (["model.updated", "agent.updated", "config.updated", "provider.updated"].includes(e.type)) void panels.refreshCatalog();
+          if (["model.updated", "agent.updated", "config.updated", "provider.updated", "plugin.updated", "integration.updated"].includes(e.type)) void panels.refreshCatalog();
         },
         events.signal,
         (ok) => {

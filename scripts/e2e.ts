@@ -741,7 +741,7 @@ async function main() {
       const post = () => {
         timer = undefined;
         const msg: StateMessage = {
-          type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, agents, commands: [],
+          type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, recentModels: [], agents, commands: [],
           ownership: { state: "owner" }, agentTree: tree(root), viewing: viewID ? store.view(viewID) : undefined, panelToken: "t", workspaceDirs: [repo], home: "/home/x",
           jobs: store.jobsFor([root, ...descendantIDs(store, root)]),
         };
@@ -776,7 +776,7 @@ async function main() {
     await sleep(1500);
     if (process.env.E2E_WIRE_DUMP) {
       const msg: StateMessage = {
-        type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, agents, commands: [],
+        type: "state", connected: true, sessions: store.summaries().filter((s) => !s.parentID), active: store.view(root), models, recentModels: [], agents, commands: [],
         ownership: { state: "owner" }, agentTree: tree(root), panelToken: "t", workspaceDirs: [repo], home: "/home/x", jobs: [],
       };
       fs.writeFileSync(process.env.E2E_WIRE_DUMP, "window.DUMP=" + JSON.stringify(msg));
@@ -791,7 +791,7 @@ async function main() {
     }
     // A lost message is detected and recovered with a full one.
     const enc = new StateEncoder(), dec = new StateDecoder();
-    const mk = (): StateMessage => ({ type: "state", connected: true, sessions: [], active: store.view(root), models, agents, commands: [], ownership: { state: "owner" }, panelToken: "t", workspaceDirs: [], home: "", jobs: [] });
+    const mk = (): StateMessage => ({ type: "state", connected: true, sessions: [], active: store.view(root), models, recentModels: [], agents, commands: [], ownership: { state: "owner" }, panelToken: "t", workspaceDirs: [], home: "", jobs: [] });
     dec.decode(JSON.parse(JSON.stringify(enc.encode(mk()))));
     enc.encode(mk()); // lost
     const gap = dec.decode(JSON.parse(JSON.stringify(enc.encode(mk()))));

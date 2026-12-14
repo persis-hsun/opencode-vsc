@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.2
+
+- **Recent models, shared with the TUI.** The model menu now starts with a **Recent** group, the same list the opencode TUI shows (it lives in opencode's `model.json`). Picking a model in either one moves it to the top in both; changing only the effort level doesn't. As in the TUI, a recent model is listed only under Recent, with its provider shown next to it.
+- **New sessions start with the model you used last**, here or in the TUI, at the effort level last used with that model (each model's level is remembered, shared with the TUI). Before, they started with opencode's default model. The `opencodeVsc.model` setting and a model set on the agent still take priority.
+- The model picker no longer lists models opencode marks as deprecated, matching the TUI. Claude Agent in particular keeps every model `claude` has ever offered; the old ones no longer crowd the list (or show up twice under the same name).
+- The model list now also refreshes when a plugin or integration changes, so it no longer lags after one reloads.
+
 ## 0.11.1
 
 - **No more "Take over" on the shared service.** With opencode's background service (the default), a session can be open in several windows at once and you can work in any of them; opening it elsewhere no longer stops a run in progress. The lock, the read-only banner and Take over remain only for `serverMode: "window"` and `serverUrl`, where separate servers could otherwise drive the same session.
