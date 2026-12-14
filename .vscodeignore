@@ -4,6 +4,7 @@ scripts/**
 schema/**
 node_modules/**
 .vscode/**
+.github/**
 .gitignore
 tsconfig.json
 **/*.map

@@ -1,0 +1,42 @@
+# Publishes each GitHub release's .vsix to Open VSX with Trusted Publishing (no stored token):
+# GitHub issues this run a short-lived OIDC token, and Open VSX accepts it because this repository and
+# workflow file are registered as the trusted publisher of persis-hsun.opencode-vsc.
+# The environment below must match the one set in that registration; give it a deployment rule
+# (Settings → Environments → open-vsx) so only release tags can use it.
+name: Publish to Open VSX
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.10.2)
+        required: true
+
+permissions:
+  contents: read # download the release asset
+  id-token: write # request the OIDC token Open VSX checks
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: open-vsx
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Download the release's .vsix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix'
+          ls -l *.vsix
+          # Exactly one package, and it must be the tag's version.
+          [ "$(ls *.vsix | wc -l)" = 1 ] || { echo "expected one .vsix on $TAG"; exit 1; }
+          [ "$(ls *.vsix)" = "opencode-vsc-${TAG#v}.vsix" ] || { echo "asset doesn't match $TAG"; exit 1; }
+
+      - name: Publish
+        run: npx --yes ovsx@latest publish opencode-vsc-*.vsix --trusted-publishing
