@@ -1,4 +1,7 @@
-// Single-owner sessions, like Claude Code's "take over" banner.
+// Single-owner sessions, like Claude Code's "take over" banner. Only with a private server per
+// window (serverMode "window") or a configured serverUrl. On opencode's shared background service
+// (the default) there is no lock: every window, the CLI and the TUI go through one server, which
+// orders their prompts, and every window sees the others' changes as they happen.
 //
 // Each chat tab is an endpoint with a stable token (kept in the webview state, so it survives
 // window reloads). The owner is recorded in the session's metadata in opencode's database,

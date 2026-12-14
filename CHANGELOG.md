@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- **No more "Take over" on the shared service.** With opencode's background service (the default), a session can be open in several windows at once and you can work in any of them; opening it elsewhere no longer stops a run in progress. The lock, the read-only banner and Take over remain only for `serverMode: "window"` and `serverUrl`, where separate servers could otherwise drive the same session.
+- Fixed: "This session was changed outside this tab… Reloaded." appeared now and then when nothing had changed. On the shared service the tab no longer watches the database for outside changes, since they arrive as events; instead, the open sessions are re-fetched quietly whenever the connection to the server comes back.
+
 ## 0.11.0
 
 - **One shared server, and work keeps going when a window closes.** The extension now uses opencode's background service, the same per-user server the opencode CLI and TUI use, instead of starting a server per window. All windows share it, closing or reloading a window no longer stops anything, and subagents carry on; reopen the session to see their progress. The extension starts the service if it isn't running, reconnects if it restarts, and follows it if its port changes.

@@ -22,7 +22,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
   // The server starts lazily, when the first chat tab opens.
   const ensureServer = () => (starting ??= start());
-  const panels = new ChatPanels(ctx, () => server.client, store, worktrees, ensureServer);
+  const panels = new ChatPanels(ctx, () => server.client, store, worktrees, ensureServer, () => server.mode === "service");
   releaseAll = () => panels.releaseAll();
 
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -59,6 +59,7 @@ export async function activate(ctx: vscode.ExtensionContext) {
       const client = await server.start(folder.uri.fsPath);
       panels.serverVersion = server.version;
       events = new AbortController();
+      let dropped = false;
       void client.subscribe(
         (e) => {
           store.handle(e);
@@ -80,6 +81,9 @@ export async function activate(ctx: vscode.ExtensionContext) {
         },
         events.signal,
         (ok) => {
+          // Back after a drop: whatever was sent in between is lost, so re-fetch the open sessions.
+          if (ok && dropped) void panels.resync();
+          dropped = !ok;
           panels.connected = ok;
           status.text = ok ? "$(comment-discussion) OpenCode" : "$(debug-disconnect) OpenCode";
           panels.scheduleAll(0);

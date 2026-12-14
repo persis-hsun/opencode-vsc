@@ -39,6 +39,12 @@ export class ChatPanels implements vscode.Disposable {
     readonly worktrees: WorktreeAgents,
     /** Ensures the server is running; called before the first panel needs it. */
     readonly ensureServer: () => Promise<void>,
+    /**
+     * True when connected to opencode's shared background service. Every window, the CLI and the
+     * TUI then go through one server and see the same events, so tabs don't lock sessions (see
+     * ownership.ts) and don't watch the database for changes made elsewhere.
+     */
+    readonly shared: () => boolean = () => false,
   ) {
     this.disposables.push(
       // Each tab updates as fast as the change matters to it (see ChatPanel.sessionChanged).
@@ -130,6 +136,17 @@ export class ChatPanels implements vscode.Disposable {
     await vscode.window.showTextDocument(doc);
     await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
     p.panel.reveal();
+  }
+
+  /**
+   * The event stream reconnected: events sent while it was down are lost, so re-fetch what the
+   * tabs show. Quiet: nothing changed outside the tab that the user needs to know about.
+   */
+  async resync() {
+    const ids = new Set<string>();
+    for (const p of this.panels) for (const id of p.shownSessions()) ids.add(id);
+    await Promise.all([...ids].map((id) => this.store.reload(id).catch(() => undefined)));
+    this.scheduleAll(0);
   }
 
   /** Release ownership of every open tab (extension shutdown). */
@@ -305,6 +322,11 @@ export class ChatPanel {
     );
   }
 
+  /** The tab's session and the subagent transcript it shows, if any. */
+  shownSessions(): string[] {
+    return [this.sessionID, this.viewID].filter((x): x is string => !!x);
+  }
+
   showsSession(id: string) {
     return this.sessionID === id;
   }
@@ -385,6 +407,10 @@ export class ChatPanel {
   private async acquire(id: string) {
     const c = this.host.client();
     if (!c) return;
+    if (this.host.shared()) {
+      this.ownership = { state: "owner" };
+      return this.schedule(0);
+    }
     const owner = ownerOf((await c.getSession(id)).metadata);
     if (!owner || owner.token === this.token) {
       this.lastOwnWrite = Date.now();
@@ -421,7 +447,7 @@ export class ChatPanel {
   /** Throws unless this tab owns its session (checked against the database, not just the cache). */
   private async assertOwner() {
     const c = this.host.client();
-    if (!c || !this.sessionID) return;
+    if (!c || !this.sessionID || this.host.shared()) return;
     const owner = ownerOf((await c.getSession(this.sessionID)).metadata);
     if (owner?.token === this.token) return;
     this.ownership = owner ? { state: "other", ownerLabel: owner.label } : { state: "none" };
@@ -429,7 +455,11 @@ export class ChatPanel {
     throw new Error(owner ? `This session is active in ${owner.label}. Click "Take over" to continue here.` : `Click "Continue here" to use this session.`);
   }
 
-  /** Every second: notice ownership changes and changes made by other processes (other windows, the CLI). */
+  /**
+   * Every second: notice deleted sessions and clear stale "Working…". With a private server per
+   * window, also notice ownership changes and changes made by other processes (other windows, the
+   * CLI); on the shared service those arrive as events, and there is no lock.
+   */
   private async poll() {
     const c = this.host.client();
     const sid = this.sessionID;
@@ -438,6 +468,14 @@ export class ChatPanel {
     try {
       const info = await c.getSession(sid);
       if (sid !== this.sessionID || (this.ownership.state as Ownership["state"]) === "checking" /* may change during the await */) return;
+      if (this.host.shared()) {
+        if (this.ownership.state !== "owner") {
+          this.ownership = { state: "owner" }; // e.g. a tab that was read-only before switching modes
+          this.schedule(0);
+        }
+        if (Date.now() - this.lastReconcile > 10_000) await this.reconcile();
+        return;
+      }
       const owner = ownerOf(info.metadata);
       const before = JSON.stringify(this.ownership);
       if (this.ownership.state === "owner" && owner?.token !== this.token && Date.now() - this.lastOwnWrite > 1500) {
@@ -710,8 +748,10 @@ export class ChatPanel {
       const s = await c.createSession({ model: this.pendingModel ?? this.configuredModel(), agent: this.pendingAgent, directory: c.directory });
       this.host.store.upsertInfo(s);
       this.sessionID = s.id;
-      this.lastOwnWrite = Date.now();
-      await claim(c, s.id, this.token);
+      if (!this.host.shared()) {
+        this.lastOwnWrite = Date.now();
+        await claim(c, s.id, this.token);
+      }
       this.ownership = { state: "owner" };
     }
     return this.sessionID;

@@ -111,9 +111,11 @@ Chat tabs (Preact)⇄ postMessage ⇄  Extension host  ⇄ HTTP + SSE ⇄  openc
 | `webview/` | Chat UI |
 | `scripts/smoke.ts` | Headless integration test against a real server |
 
-### Session ownership (one endpoint at a time)
+### Session ownership (one endpoint at a time, private servers only)
 
-Each chat tab is an endpoint with a token that survives window reloads. The owner is stored in the session's metadata (`opencodeVsc.owner`) in opencode's database, which every opencode process for the user reads. This works across VS Code windows, and with a private server per window too.
+With opencode's background service (the default), there is no lock: a session can be open in several windows, the CLI and the TUI at once. They all go through the same server, which queues or steers prompts sent while a run is going, and every window sees the others' changes as they happen. If the connection to the service drops, the open sessions are re-fetched when it comes back.
+
+With a private server per window (`opencodeVsc.serverMode: "window"`) or a configured `opencodeVsc.serverUrl`, two servers could drive the same session without seeing each other, so each session has one owner. Each chat tab is an endpoint with a token that survives window reloads. The owner is stored in the session's metadata (`opencodeVsc.owner`) in opencode's database, which every opencode process for the user reads.
 
 - Opening a session that has no owner, or that this tab already owns, claims it. Otherwise the tab is read-only and shows **"Active in user@host · VSCodium · folder — Take over"**.
 - Taking over overwrites the owner. Within about a second the previous owner stops any run it had in progress and shows the banner.

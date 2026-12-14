@@ -265,6 +265,7 @@ async function openTab(w: FakeWindow): Promise<FakePanel> {
   await waitUntil(() => p.latest()?.connected, 60000, 100);
   return p;
 }
+const outsideNotice = (s?: StateMessage) => JSON.stringify(s?.active?.items ?? []).includes("changed outside this tab");
 const lastText = (s?: StateMessage) => {
   const t = [...(s?.active?.items ?? [])].reverse().find((i) => i.kind === "text") as any;
   return (t?.text ?? "") as string;
@@ -340,6 +341,36 @@ async function main() {
   await closeWindow(w2);
   check("service still running after window 2 closed", alive(record().pid));
 
+  // ---- the same session in two windows on the shared service: no lock, no take-over
+  const wA = await openWindow("A");
+  const tA = await openTab(wA);
+  tA.send({ type: "send", text: "Use the shell tool to run: sleep 12 && echo SHARED_DONE . Then reply with the output." });
+  const busyA = await waitUntil(() => tA.latest()?.active?.busy, 60000, 200);
+  const sidA = tA.latest()?.active?.id!;
+  check("window A runs a prompt", busyA, sidA);
+  const wB = await openWindow("B");
+  const tB = await openTab(wB);
+  tB.send({ type: "selectSession", id: sidA });
+  await waitUntil(() => tB.latest()?.active?.id === sidA && tB.latest()?.ownership.state !== "checking", 30000, 200);
+  await sleep(3000); // several poll rounds in both windows
+  check("window B can work in the session (no read-only banner)", tB.latest()?.ownership.state === "owner", JSON.stringify(tB.latest()?.ownership));
+  check("window A keeps it too, with no 'Taken over' note", tA.latest()?.ownership.state === "owner" && !tA.latest()?.ownership.note, JSON.stringify(tA.latest()?.ownership));
+  check("opening it in window B didn't stop window A's run", tA.latest()?.active?.busy === true && tB.latest()?.active?.busy === true);
+  tB.send({ type: "send", text: "After that, reply with exactly the word PONGB." });
+  const both = await waitUntil(
+    () => [tA, tB].every((t) => /PONGB/.test(lastText(t.latest())) && JSON.stringify(t.latest()?.active?.items).includes("SHARED_DONE") && t.latest()?.active?.busy === false),
+    180000,
+    300,
+  );
+  check("both windows show A's run and B's queued prompt live", both, `A: ${JSON.stringify(lastText(tA.latest()).slice(0, 40))}, B: ${JSON.stringify(lastText(tB.latest()).slice(0, 40))}`);
+  const infoA: any = await new OpencodeClient(record().url, record().password, repo).getSession(sidA); // the service was restarted above
+  check("A's run wasn't interrupted", infoA.outcome !== "interrupted", `outcome=${infoA.outcome}`);
+  check("no owner written to the session", !infoA.metadata?.["opencodeVsc.owner"], JSON.stringify(infoA.metadata));
+  await sleep(4000); // past the 2 s quiet window the old check used
+  check("no 'changed outside this tab' notice in either window", !outsideNotice(tA.latest()) && !outsideNotice(tB.latest()));
+  await closeWindow(wA);
+  await closeWindow(wB);
+
   // ---- private server per window (serverMode "window")
   config["opencodeVsc.serverMode"] = "window";
   const n0 = testServers().length;
@@ -350,6 +381,23 @@ async function main() {
   await waitUntil(() => testServers().length === n0, 10000, 200);
   check("…and closing that window stops it", testServers().length === n0);
   check("the shared service is unaffected", alive(record().pid));
+
+  // ---- private servers still lock sessions: one owner, take over
+  const w4 = await openWindow("4");
+  const t4 = await openTab(w4);
+  t4.send({ type: "send", text: "Reply with exactly the word PONG4." });
+  await waitUntil(() => /PONG4/.test(lastText(t4.latest())) && t4.latest()?.active?.busy === false, 120000, 300);
+  const sid4 = t4.latest()?.active?.id!;
+  const w5 = await openWindow("5");
+  const t5 = await openTab(w5);
+  t5.send({ type: "selectSession", id: sid4 });
+  await waitUntil(() => t5.latest()?.active?.id === sid4 && t5.latest()?.ownership.state !== "checking", 30000, 200);
+  check("serverMode window: a second window is read-only", t5.latest()?.ownership.state === "other" && t4.latest()?.ownership.state === "owner", `${t5.latest()?.ownership.state} / ${t4.latest()?.ownership.state}`);
+  t5.send({ type: "takeOver" });
+  const moved = await waitUntil(() => t5.latest()?.ownership.state === "owner" && t4.latest()?.ownership.state === "other", 10000, 200);
+  check("…and Take over moves ownership", moved, `${t5.latest()?.ownership.state} / ${JSON.stringify(t4.latest()?.ownership)}`);
+  await closeWindow(w4);
+  await closeWindow(w5);
   delete config["opencodeVsc.serverMode"];
 }
 
