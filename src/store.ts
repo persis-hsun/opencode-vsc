@@ -27,6 +27,8 @@ const BACKGROUND_CONCURRENCY = 2;
 
 export class SessionStore {
   private sessions = new Map<string, SessionState>();
+  /** Sessions seen in events but outside this window's scope (other projects on the shared service). */
+  private outOfScope = new Set<string>();
   /** When this window's server last emitted an event for each session (for detecting outside changes). */
   readonly lastEventAt = new Map<string, number>();
   /** Background jobs by id, from the job list and experimental.job.updated events. */
@@ -48,6 +50,7 @@ export class SessionStore {
 
   reset() {
     this.sessions.clear();
+    this.outOfScope.clear();
   }
 
   summaries(): SessionSummary[] {
@@ -398,7 +401,10 @@ export class SessionStore {
     if (e.type === "session.created") {
       const known = this.sessions.has(d.sessionID);
       const parentKnown = !!d.parentID && this.sessions.has(d.parentID);
-      if (!known && !parentKnown && !this.scope({ parentID: d.parentID, directory: (d.location ?? e.location)?.directory })) return;
+      if (!known && !parentKnown && !this.scope({ parentID: d.parentID, directory: (d.location ?? e.location)?.directory })) {
+        this.outOfScope.add(d.sessionID);
+        return;
+      }
       this.upsertInfo({
         id: d.sessionID,
         parentID: d.parentID,
@@ -425,8 +431,22 @@ export class SessionStore {
     if (!sid) return;
     const s = this.sessions.get(sid);
     if (!s) {
-      // Unknown session (e.g. created before we connected): fetch lazily.
-      void this.client()?.getSession(sid).then((i) => this.upsertInfo(i), () => undefined);
+      // Unknown session (e.g. created before we connected): fetch lazily, but only take it in if it
+      // belongs here; the shared service streams every project's sessions.
+      if (e.type === "session.moved") this.outOfScope.delete(sid); // may have moved into this window's folders
+      if (this.outOfScope.has(sid)) return;
+      this.outOfScope.add(sid); // also dedupes fetches while this one is in flight
+      void this.client()
+        ?.getSession(sid)
+        .then(
+          (i) => {
+            const parentKnown = !!i.parentID && this.sessions.has(i.parentID);
+            if (!parentKnown && !this.scope({ parentID: i.parentID, directory: i.location?.directory })) return;
+            this.outOfScope.delete(sid);
+            this.upsertInfo(i);
+          },
+          () => this.outOfScope.delete(sid),
+        );
       return;
     }
     s.info.time.updated = e.created ?? Date.now();

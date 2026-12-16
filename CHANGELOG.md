@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3
+
+- Fixed: session history showed sessions from other projects. On the shared service, any session that was active while a window was open (for example one running in the TUI from your home folder) got added to that window's history. Now a window only takes in sessions from its own folders, plus subagents of those, as intended in 0.11.0.
+
 ## 0.11.2
 
 - **Recent models, shared with the TUI.** The model menu now starts with a **Recent** group, the same list the opencode TUI shows (it lives in opencode's `model.json`). Picking a model in either one moves it to the top in both; changing only the effort level doesn't. As in the TUI, a recent model is listed only under Recent, with its provider shown next to it.
