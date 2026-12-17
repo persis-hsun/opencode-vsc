@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- **Requires opencode 2.6.x.** The extension is now built and tested against opencode 2.6.1 and no longer starts with 2.5.x. Update with `opencode upgrade`, then run `opencode service restart` so the background service (shared with the TUI) runs the new version too. (To keep using 2.5 for now, stay on 0.11.4, or turn off `opencodeVsc.enforceVersion` at your own risk.)
+- `/background` is now marked as a VS Code command in the slash menu: the opencode 2.6 TUI no longer has it as a slash command, only as a key binding. It works as before.
+
 ## 0.11.4
 
 - Fixed: **Save in Configure subagents could silently do nothing.** When a changed subagent wasn't valid yet (a new one without a description, or a name with a space or dot), Save was disabled, but it looked exactly like an enabled button and the reason was only in a tooltip. Save now always responds: it jumps to the subagent that needs fixing and says what's wrong, and the problem is shown under the field and marked in the list. Disabled buttons now look disabled throughout the panel.

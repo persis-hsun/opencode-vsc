@@ -2,7 +2,7 @@
   "name": "opencode-vsc",
   "displayName": "OpenCode VSC (unofficial)",
   "description": "Unofficial chat UI for a local opencode server: agent chat tabs, subagent diagram, background jobs, worktree agents and self-hosted models.",
-  "version": "0.11.4",
+  "version": "0.12.0",
   "publisher": "persis-hsun",
   "preview": true,
   "license": "MIT",
@@ -58,9 +58,9 @@
     "vscode": "^1.100.0"
   },
   "opencode": {
-    "version": "2.5.0",
-    "range": "~2.5.0",
-    "schema": "schema/opencode-2.5.0.openapi.json"
+    "version": "2.6.1",
+    "range": "~2.6.0",
+    "schema": "schema/opencode-2.6.1.openapi.json"
   },
   "activationEvents": [
     "onStartupFinished"

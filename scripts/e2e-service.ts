@@ -12,6 +12,7 @@ import { resolveBinary } from "../src/binary";
 import { ServerManager, serviceFile } from "../src/server";
 import { SessionStore } from "../src/store";
 import { configValues } from "./vscode-stub"; // the same module the build aliases `vscode` to
+import pkg from "../package.json";
 
 const [repo, other] = process.argv.slice(2);
 if (!repo || !other) throw new Error("usage: e2e-service <git repo dir> <other dir>");
@@ -48,18 +49,24 @@ async function waitUntil(pred: () => unknown, ms: number, step = 250) {
 /** One simulated VS Code window: a ServerManager, a store scoped to `folder`, and the event stream. */
 async function openWindow(name: string, folder: string) {
   const log = { appendLine: (s: string) => logs.push(`[${name}] ${s}`), append: (s: string) => logs.push(`[${name}] ${s}`) } as any;
-  const server = new ServerManager(log, { version: "2.5.0", range: "~2.5.0" });
+  const server = new ServerManager(log, pkg.opencode);
   const client = await server.start(folder);
   const store = new SessionStore(() => server.client);
   store.scope = ({ directory }) => !!directory && (directory === folder || directory.startsWith(folder + "/"));
   const events: OcEvent[] = [];
   let connected = false;
+  let drops = 0;
   const ac = new AbortController();
-  void client.subscribe((e) => (events.push(e), store.handle(e)), ac.signal, (ok) => (connected = ok));
+  void client.subscribe((e) => (events.push(e), store.handle(e)), ac.signal, (ok) => {
+    if (!ok && connected) drops++;
+    connected = ok;
+  });
   await waitUntil(() => connected, 10000, 100);
   return {
     server, client, store, events,
     get connected() { return connected; },
+    /** Times the event stream went down (a reconnect check must see one, not the old connection). */
+    get drops() { return drops; },
     close() { ac.abort(); server.stop(); },
   };
 }
@@ -109,9 +116,10 @@ async function main() {
 
   // ---- the service restarts (e.g. `opencode service restart` after an upgrade)
   const pid0 = record().pid;
-  svc("restart");
+  const drops0 = B.drops;
+  svc("restart"); // blocks the event loop: the window only notices the old process is gone afterwards
   check("service restarted (new process)", record().pid !== pid0);
-  const reconnected = await waitUntil(() => B.connected, 30000, 200);
+  const reconnected = await waitUntil(() => B.drops > drops0 && B.connected, 30000, 200);
   check("window reconnects after a service restart", reconnected);
   const pong = await B.client.createSession({ model: { providerID: "litellm", id: "small-model" } as any, directory: repo });
   B.store.upsertInfo(pong);

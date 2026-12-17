@@ -1,5 +1,5 @@
-// Slash commands, mirroring the opencode 2.5.0 TUI menu (captured from `opencode` typing "/").
-// Server-defined commands (init, review, goal, automation, plus custom ones from config) are
+// Slash commands, mirroring the opencode 2.6.1 TUI menu (the `slash: {name}` entries of its commands).
+// Server-defined commands (init, review, goal, plus custom ones from config) are
 // fetched live from GET /api/command and merged in. Regenerate this list when bumping opencode.
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -17,7 +17,6 @@ type Builtin = Omit<SlashCommand, "source">;
  */
 export const BUILTIN_COMMANDS: Builtin[] = [
   { name: "agents", description: "Switch mode (build ↔ plan)", run: "ui" },
-  { name: "background", description: "Move running tools (shell commands, subagent waits) to the background", aliases: ["bg"], run: "host" },
   { name: "btw", description: "One-shot answer from the session's context without adding to the conversation", args: true, run: "host" },
   { name: "cd", description: "Change working directory", args: true, run: "host" },
   { name: "clear", description: "Clear session", run: "ui" },
@@ -56,12 +55,13 @@ export const BUILTIN_COMMANDS: Builtin[] = [
   { name: "usage", description: "View usage", run: "host" },
   { name: "variants", description: "Switch model variant", aliases: ["thinking", "effort"], run: "host" },
   { name: "worktrees", description: "Manage workspaces", run: "host" },
-  // Extension-specific
+  // Extension-specific (the TUI has no /background, only a keybinding for the same thing)
+  { name: "background", description: "Move running tools (shell commands, subagent waits) to the background", aliases: ["bg"], run: "host" },
   { name: "worktree", description: "Run a task as a subagent in an isolated git worktree", args: true, run: "host" },
   { name: "delete", description: "Delete this session (or archive it)", aliases: ["rm"], run: "host" },
 ];
 
-const EXTENSION_ONLY = new Set(["worktree", "delete"]);
+const EXTENSION_ONLY = new Set(["background", "worktree", "delete"]);
 
 export function mergeCommands(server: { name: string; description?: string }[]): SlashCommand[] {
   const out: SlashCommand[] = BUILTIN_COMMANDS.map((c) => ({ ...c, source: EXTENSION_ONLY.has(c.name) ? "extension" : "cli" }));

@@ -8,7 +8,7 @@ A chat panel for VS Code and VSCodium that uses a local **opencode** server as i
 
 ## Requirements
 
-- **opencode 2.5.x**, installed separately: `curl -fsSL https://opencode.ai/install | bash`, then check `opencode --version`. The extension doesn't work without it.
+- **opencode 2.6.x**, installed separately: `curl -fsSL https://opencode.ai/install | bash`, then check `opencode --version`. The extension doesn't work without it.
 - At least one model configured in `~/.config/opencode/opencode.json` (see [Model config](#model-config)), or a provider connected with `/connect`.
 - VS Code or VSCodium 1.100 or later. Remote-SSH works: install the extension on the remote side, where opencode runs.
 
@@ -126,7 +126,7 @@ With a private server per window (`opencodeVsc.serverMode: "window"`) or a confi
 
 ### Subagents and worktrees
 
-opencode 2.5 provides the building blocks:
+opencode 2.6 provides the building blocks:
 - `POST /api/session {parentID}` creates a child session. When the child finishes, its final reply goes back to the parent as a `<background-result kind="subagent">` message, which wakes the parent.
 - `POST /api/worktree` creates a detached worktree under `~/.local/share/opencode/worktree/<project>/<name>`.
 - `POST /api/session/:id/move` moves a session into the worktree directory.
@@ -138,7 +138,7 @@ The extension adds a branch (`ocv/<name>`), state tracking, a review UI (diff, m
 The extension is built against one specific opencode version, recorded in `package.json`:
 
 ```json
-"opencode": { "version": "2.5.0", "range": "~2.5.0", "schema": "schema/opencode-2.5.0.openapi.json" }
+"opencode": { "version": "2.6.1", "range": "~2.6.0", "schema": "schema/opencode-2.6.1.openapi.json" }
 ```
 
 - At startup the extension refuses to run against an opencode version outside `range`. You can turn this off with `opencodeVsc.enforceVersion`.
@@ -149,7 +149,7 @@ The extension is built against one specific opencode version, recorded in `packa
 
 The extension has no model config of its own: the opencode server reads your normal opencode config (`~/.config/opencode/opencode.json`), so models, providers, agents and permissions are shared with the opencode CLI.
 
-opencode 2.5 uses `providers` / `package` / `settings` / `agents`. The 1.x keys (`provider` / `npm` / `options` / `agent`) are **silently ignored**, and custom models need `modelID`. Example for an OpenAI-compatible gateway such as LiteLLM or vLLM:
+opencode 2.6 uses `providers` / `package` / `settings` / `agents`. The 1.x keys (`provider` / `npm` / `options` / `agent`) are **silently ignored**, and custom models need `modelID`. Example for an OpenAI-compatible gateway such as LiteLLM or vLLM:
 
 ```json
 {
@@ -186,7 +186,7 @@ Or press F5 in this folder to open an Extension Development Host on `/tmp/ocv-sm
 
 ## Status
 
-Preview. Tested against opencode 2.5.0 with self-hosted models behind LiteLLM, OpenAI-compatible GPT models and the Claude Agent provider. Report problems on [GitHub](https://github.com/persis-hsun/opencode-vsc/issues).
+Preview. Tested against opencode 2.6.1 with self-hosted models behind LiteLLM (and against 2.5.0 with OpenAI-compatible GPT models and the Claude Agent provider). Report problems on [GitHub](https://github.com/persis-hsun/opencode-vsc/issues).
 
 ## Roadmap
 
@@ -196,4 +196,4 @@ Preview. Tested against opencode 2.5.0 with self-hosted models behind LiteLLM, O
 4. **Agents:** per-agent token and cost display, auto-commit on finish, a merge-conflict helper.
 5. **Policy:** disable opencode's hosted `opencode/*` free models when code must stay on-prem (see below), and a team LiteLLM gateway with per-user keys.
 
-> ⚠️ opencode 2.5 always lists its own hosted `opencode/*` models, which send prompts to opencode.ai. Only your configured default is used unless someone picks one of those in the model menu. Hide or deny them if code must stay on-prem (`policies` with `provider.use` deny in config).
+> ⚠️ opencode 2.6 always lists its own hosted `opencode/*` models, which send prompts to opencode.ai. Only your configured default is used unless someone picks one of those in the model menu. Hide or deny them if code must stay on-prem (`policies` with `provider.use` deny in config).
