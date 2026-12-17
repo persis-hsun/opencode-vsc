@@ -200,7 +200,8 @@ export interface ModelOption {
   id: string;
   name: string;
   variants: string[];
-  /** Context window in tokens, when the catalog knows it. */
+  /** Usable context window in tokens, when the catalog knows it: the input limit when the model has
+   *  one (and it is smaller), as opencode 2.6 measures compaction against it. */
   context?: number;
   /** Input modalities (e.g. ["text", "image"]), when the catalog knows them. */
   input?: string[];

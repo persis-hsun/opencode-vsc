@@ -129,7 +129,7 @@ export class ChatPanels implements vscode.Disposable {
       // Deprecated models are hidden like the TUI does: e.g. Claude Agent keeps every model it has
       // ever seen in its catalog and marks the ones `claude` no longer offers as deprecated.
       .filter((m) => m.enabled !== false && m.status !== "deprecated" && (m.type ?? "chat") === "chat" && !/embed|bge-|rerank/i.test(`${m.id} ${m.modelID ?? ""}`))
-      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: m.limit?.context || undefined, input: m.capabilities?.input }));
+      .map((m) => ({ providerID: m.providerID, id: m.id, name: m.name ?? m.id, variants: (m.variants ?? []).map((v: any) => v.id), context: usableContext(m.limit), input: m.capabilities?.input }));
     this.agents = agents.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name ?? a.id, mode: a.mode, description: a.description }));
     this.agentModels = new Map(
       agents.filter((a) => a.model?.providerID && a.model?.id).map((a) => [a.id, { providerID: a.model.providerID, id: a.model.id, ...(a.model.variant ? { variant: a.model.variant } : {}) }]),
@@ -1360,4 +1360,12 @@ type TabStatus = "idle" | "working" | "action" | "done";
 
 function countDescendants(store: SessionStore, id: string): number {
   return descendantIDs(store, id).length;
+}
+
+/** The context window opencode 2.6 actually fills before compacting: the input limit when a model
+ *  has one (e.g. GPT models' long-context pricing threshold), capped by the context limit. Mirrors
+ *  the server's own calculation, so the context bar's percentage matches when compaction happens. */
+export function usableContext(limit?: { context?: number; input?: number }): number | undefined {
+  const { context, input } = limit ?? {};
+  return (input && context ? Math.min(input, context) : input || context) || undefined;
 }

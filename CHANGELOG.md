@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- Fixed: **the context bar measured against the wrong limit for some models.** opencode 2.6 compacts based on a model's input limit when it has one that is smaller than its context window (for example GPT models with long-context pricing, or OpenCode Zen's Big Pickle: 200k context, 160k input). The bar and the subagent diagram used the full context window, so they could read well under 100% when the context was already full and opencode was about to compact. They now use the same limit opencode does.
+
 ## 0.12.0
 
 - **Requires opencode 2.6.x.** The extension is now built and tested against opencode 2.6.1 and no longer starts with 2.5.x. Update with `opencode upgrade`, then run `opencode service restart` so the background service (shared with the TUI) runs the new version too. (To keep using 2.5 for now, stay on 0.11.4, or turn off `opencodeVsc.enforceVersion` at your own risk.)
