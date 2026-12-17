@@ -26,27 +26,55 @@ button.stop { background: var(--vscode-errorForeground); }
 .banner.error { background: var(--vscode-inputValidation-errorBackground); border: 1px solid var(--vscode-inputValidation-errorBorder); }
 .banner.info { background: var(--vscode-textBlockQuote-background); }
 
-.msg { line-height: 1.7; white-space: pre-wrap; word-wrap: break-word; }
+.msg { line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; }
 .msg.user { background: var(--vscode-input-background); border: 1px solid var(--vscode-panel-border); padding: 6px 9px; border-radius: 6px; }
 .pre { white-space: pre-wrap; word-break: break-word; font-family: var(--vscode-editor-font-family); font-size: 0.92em; }
 .pre.small { font-size: 0.85em; max-height: 260px; overflow: auto; padding: 6px; margin-top: 4px; background: var(--vscode-textCodeBlock-background); border-radius: 3px; }
 .pre.err { color: var(--vscode-errorForeground); }
 
-.reasoning summary, .tool summary { cursor: pointer; opacity: 0.8; list-style: none; }
-.reasoning summary::before, .tool summary::before { content: "▸ "; }
-details[open] > summary::before { content: "▾ "; }
-.reasoning .pre { opacity: 0.7; padding: 4px 0 0 14px; }
+/* ---- transcript timeline ------------------------------------------------------
+   Everything but the prompts sits right of a gutter with one dot per block, like a timeline:
+   a plain dot for the assistant's text, the status light for tool calls, a hollow dot for thinking.
+   Tool calls and thinking ("meta" rows) are dimmer and packed together, so the replies stand out. */
+.turn > .item:not(.prompt-sticky) { position: relative; padding-left: 20px; margin-top: 14px; }
+.turn > .prompt-sticky + .item { margin-top: 6px; }
+.turn > .item.meta + .item.meta { margin-top: 1px; }
+.turn > .item.k-text::before, .turn > .item.k-think::before { content: ""; position: absolute; left: 5px; top: 8px; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; }
+.turn > .item.k-text::before { background: var(--vscode-foreground); opacity: 0.55; }
+.turn > .item.k-think::before { border: 1.5px solid var(--vscode-descriptionForeground); opacity: 0.6; top: 7.5px; }
+.turn > .item.k-think.streaming::before { border-color: var(--vscode-testing-iconPassed, #3fb950); opacity: 1; animation: pulse 1.2s infinite; }
 
-.tool { border-left: 2px solid var(--vscode-panel-border); padding-left: 8px; }
-.tool summary { display: flex; gap: 6px; align-items: center; }
-.tool summary::before { flex: none; }
-.tool .title { font-family: var(--vscode-editor-font-family); font-size: 0.9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.tool .actions { display: flex; gap: 8px; font-size: 0.85em; }
-/* Same dot as subagents (.agent-dot): glowing green while running, grey once done. */
-.tool .status { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--vscode-disabledForeground, #888); opacity: 0.7; }
+/* Thinking and tool rows: one line, hover to see they open; the chevron shows on hover and while open. */
+.reasoning > summary, .tool > summary { cursor: pointer; list-style: none; line-height: 22px; border-radius: 4px; padding: 0 6px; margin: 0 -6px; }
+.reasoning > summary::-webkit-details-marker, .tool > summary::-webkit-details-marker { display: none; }
+.reasoning > summary::before, .tool > summary::before { content: none !important; }
+.reasoning > summary:hover, .tool > summary:hover { background: var(--vscode-list-hoverBackground); }
+.reasoning > summary::after, .tool > summary::after { content: "›"; display: inline-block; flex: none; margin-left: 6px; opacity: 0; transition: transform 0.12s, opacity 0.12s; color: var(--vscode-descriptionForeground); }
+.reasoning > summary:hover::after, .tool > summary:hover::after, details[open].reasoning > summary::after, details[open].tool > summary::after { opacity: 0.9; }
+details[open].reasoning > summary::after, details[open].tool > summary::after { transform: rotate(90deg); }
+
+.reasoning .label { color: var(--vscode-descriptionForeground); font-style: italic; }
+div.reasoning { line-height: 22px; }
+.think-body { margin: 2px 0 6px; padding: 2px 0 2px 10px; border-left: 2px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); font-style: italic; line-height: 1.55; max-height: 360px; overflow-y: auto; }
+.think-text { white-space: pre-wrap; word-wrap: break-word; }
+.think-text + .think-text { margin-top: 0.7em; }
+
+.tool > summary { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.tool .verb { flex: none; font-weight: 600; opacity: 0.9; }
+.tool .title { font-family: var(--vscode-editor-font-family); font-size: 0.88em; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
+/* chevron right after the text; badges and links stay at the right edge */
+.tool > summary::after { order: 1; margin-left: -2px; }
+.tool > summary > .bg-badge, .tool > summary > .actions { order: 2; }
+.tool > summary > .bg-badge, .tool > summary > .actions { margin-left: auto; }
+.tool > summary > .bg-badge ~ .actions { margin-left: 0; }
+.tool.error .verb { color: var(--vscode-errorForeground); }
+.tool .actions { display: flex; gap: 8px; font-size: 0.85em; opacity: 0; transition: opacity 0.12s; }
+.tool > summary:hover .actions, details[open].tool .actions { opacity: 1; }
+.tool > .pre.small { margin: 4px 0 6px; }
+/* Same light as subagents (.agent-dot): glowing green while running, grey once done; it sits in the gutter. */
+.tool .status { position: absolute; left: 5px; top: 7.5px; width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--vscode-disabledForeground, #888); opacity: 0.7; }
 .tool.running .status, .tool.pending .status, .tool.bg-running .status { background: var(--vscode-testing-iconPassed, #3fb950); opacity: 1; animation: agent-glow 1.6s ease-out infinite; }
 .tool.error .status, .agent-dot.failed { background: var(--vscode-errorForeground); opacity: 1; animation: none; }
-.tool.error { border-left-color: var(--vscode-errorForeground); }
 
 .permission { border: 1px solid var(--vscode-inputValidation-warningBorder); background: var(--vscode-inputValidation-warningBackground); padding: 8px; border-radius: 4px; }
 .permission .buttons { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
@@ -54,6 +82,7 @@ details[open] > summary::before { content: "▾ "; }
 .notice { font-size: 0.9em; opacity: 0.85; white-space: pre-wrap; border-left: 2px solid var(--vscode-textBlockQuote-border); padding-left: 8px; }
 .notice.error { color: var(--vscode-errorForeground); opacity: 1; }
 .working { opacity: 0.6; font-style: italic; }
+.transcript > .column > .working { padding-left: 20px; }
 
 .children { border-top: 1px dashed var(--vscode-panel-border); padding-top: 6px; }
 .children .label { font-size: 0.85em; opacity: 0.7; margin-bottom: 4px; }
@@ -68,9 +97,9 @@ body { background: var(--vscode-editor-background); }
 .column { width: 95%; max-width: none; margin: 0 auto; padding: 0; box-sizing: border-box; }
 .composer-wrap .column, .column.welcome { width: 100%; max-width: 820px; padding: 0 20px; }
 .small { font-size: 0.85em; }
-.transcript { flex: 1; overflow-y: auto; padding: 16px 0 24px; }
+.transcript { flex: 1; overflow-y: auto; padding: 16px 0 36px; }
 .transcript > .column { display: flex; flex-direction: column; gap: 10px; }
-.turn { display: flex; flex-direction: column; gap: 10px; }
+.turn { display: flex; flex-direction: column; }
 
 .topbar { padding: 6px 0; border-bottom: 1px solid var(--vscode-panel-border); }
 .tb-row { display: flex; align-items: center; gap: 8px; }
@@ -95,8 +124,18 @@ button.ghost:hover:not(:disabled), button.ghost.on { background: var(--vscode-to
 kbd { font-family: var(--vscode-editor-font-family); font-size: 0.85em; padding: 0 4px; border: 1px solid var(--vscode-panel-border); border-radius: 3px; }
 .recent .label, .children .label { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.6; margin: 8px 0 4px; }
 
-.composer-wrap { padding: 10px 0 12px; border-top: 1px solid var(--vscode-panel-border); }
-.composer { border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); background: var(--vscode-input-background); border-radius: 8px; padding: 8px 10px 6px; }
+/* The composer floats over the bottom of the transcript like an island: the dock is laid over it,
+   and the conversation fades out as it passes behind and beside the box (the scrollbar stays clear).
+   The transcript is padded by the dock's height (--dock-h, measured), so its end rests above the box. */
+.app.docked { position: relative; }
+.app.docked .transcript { padding-bottom: calc(var(--dock-h, 140px) - 6px); } /* ends in the dock's clear top strip */
+.dock { position: absolute; left: 0; right: 14px; bottom: 0; z-index: 4; padding-top: 40px; pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0, transparent 12px, color-mix(in srgb, var(--vscode-editor-background) 55%, transparent) 40px, color-mix(in srgb, var(--vscode-editor-background) 88%, transparent) 55%, var(--vscode-editor-background) 85%); }
+.dock > * { pointer-events: auto; }
+.dock .composer-wrap { pointer-events: none; }
+.dock .composer-wrap .column > * { pointer-events: auto; }
+.composer-wrap { padding: 0 0 12px; margin-left: 14px; }
+.composer { border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); background: var(--vscode-input-background); border-radius: 10px; padding: 8px 10px 6px; box-shadow: 0 6px 24px -6px var(--vscode-widget-shadow, rgba(0,0,0,0.5)); }
 .composer:focus-within { border-color: var(--vscode-focusBorder); }
 .composer.busy { border-style: dashed; }
 .composer textarea { width: 100%; border: none; outline: none; background: transparent; resize: none; padding: 2px 0; min-height: 22px; line-height: 1.5; }
@@ -307,7 +346,7 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .tb-title-input:focus { color: var(--vscode-input-foreground); background: var(--vscode-input-background); border-color: var(--vscode-focusBorder); }
 
 /* Prompts: sticky while you read their answer, clamped when long */
-.prompt-anchor { height: 0; margin-bottom: -10px; } /* cancel the column gap so layout is unchanged */
+.prompt-anchor { height: 0; }
 .prompt-sticky { position: sticky; top: 0; z-index: 3; background: var(--vscode-editor-background); padding: 4px 0; margin: 14px 0 8px; }
 /* breathing room around prompts, except at the very top */
 .transcript > .column > .turn:first-child > .prompt-anchor:first-child + .prompt-sticky { margin-top: -4px; }
@@ -439,7 +478,8 @@ pre.code:hover .code-copy, .code-copy:focus { opacity: 1; }
 .ctx-pop tr.free td { color: var(--vscode-descriptionForeground); }
 .ctx-session { margin-top: 6px; color: var(--vscode-descriptionForeground); font-size: 0.92em; }
 /* Row under the input box: subagent pill on the left, context counter on the right. */
-.composer-foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 20px; }
+/* Subagents, background jobs and context: the box's bottom row, under a hairline. */
+.composer-foot { display: flex; align-items: center; gap: 8px; margin: 6px -10px 0; padding: 5px 10px 0; min-height: 20px; border-top: 1px solid color-mix(in srgb, var(--vscode-input-border, var(--vscode-panel-border)) 70%, transparent); }
 .composer-foot .spacer { flex: 1; }
 .composer-foot .tokens { margin-top: 0; }
 .composer-foot .agents-btn { font-size: 11px; padding: 1px 8px !important; line-height: 16px; }

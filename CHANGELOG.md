@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.2
+
+- **Easier-to-read transcripts.** Each block now has a dot in a left gutter, like a timeline: a plain dot for the assistant's replies, the status light for tool calls (glowing green while running, red on error) and a hollow dot for thinking. Tool calls and thinking are dimmer and grouped tightly, so the replies stand out.
+- Back-to-back thinking shows as one **Thought** row (**Thinking…** while it streams), and it only opens when there is text to show. Thinking text is no longer in a monospace font.
+- Tool calls read as a short label plus what they act on, for example **Bash** `pytest -q` or **Read** `src/loader.py`, with paths relative to the workspace. Hover to see the full command and its description; the open and diff links appear on hover. An expanded shell call shows the command itself instead of JSON.
+- **The message box floats over the conversation**, which fades out as it scrolls behind and beside the box instead of ending at a line. The subagents button, background jobs and the context meter are now inside the box, along its bottom edge.
+
 ## 0.12.1
 
 - Fixed: **the context bar measured against the wrong limit for some models.** opencode 2.6 compacts based on a model's input limit when it has one that is smaller than its context window (for example GPT models with long-context pricing, or OpenCode Zen's Big Pickle: 200k context, 160k input). The bar and the subagent diagram used the full context window, so they could read well under 100% when the context was already full and opencode was about to compact. They now use the same limit opencode does.

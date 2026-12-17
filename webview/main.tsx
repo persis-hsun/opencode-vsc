@@ -106,6 +106,23 @@ function App() {
     send({ type: "ready" });
     return () => window.removeEventListener("message", on);
   }, []);
+  // The transcript scrolls under the floating dock: pad it by the dock's height, and keep it at the
+  // end when the dock grows (a longer draft, attachments) if it was there.
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const app = dock?.parentElement;
+    if (!dock || !app) return;
+    const apply = () => {
+      const t = app.querySelector<HTMLElement>(".transcript");
+      const atEnd = t ? t.scrollHeight - t.scrollTop - t.clientHeight < 8 : false;
+      app.style.setProperty("--dock-h", `${dock.offsetHeight}px`);
+      if (t && atEnd) t.scrollTop = t.scrollHeight;
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(dock);
+    return () => ro.disconnect();
+  }, [dock]);
   if (!st) return <div class="center muted">Starting OpenCode…</div>;
 
   const pickSession = (id?: string) => {
@@ -153,7 +170,7 @@ function App() {
   }
 
   return (
-    <div class="app">
+    <div class="app docked">
       <TopBar
         st={st}
         historyOpen={history}
@@ -172,8 +189,11 @@ function App() {
           <Transcript s={st.active} find={find} jump={jump} onJumped={() => setJump(null)} onOpenAgent={openAgent} canBackground={st.ownership.state === "owner"} />
         </AgentCtx.Provider>
       ) : <Welcome st={st} onPick={pickSession} />}
+      {/* Floats over the bottom of the transcript, which fades out behind and beside it. */}
+      <div class="dock" ref={setDock}>
       {st.active && (st.ownership.state === "other" || st.ownership.state === "none") && <OwnershipBanner st={st} />}
       <Composer st={st} onOpenAgent={openAgent} onAgents={() => push({ kind: "agents" })} onHistory={() => setHistory(true)} onHelp={() => setHelp(!help)} onFind={() => setFind({ query: "", idx: 0 })} />
+      </div>
       {help && <HelpOverlay st={st} onClose={() => setHelp(false)} />}
       {page.kind === "agents" && (
         <AgentsModal tree={st.agentTree} limitOf={(m) => contextLimit(st, m)} onOpen={openAgent} onClose={back} onConfigure={() => push({ kind: "agentConfig" })} />
@@ -1295,11 +1315,20 @@ function Transcript({
         // A prompt and its answer form one block, so the prompt sticks only while its own answer is on
         // screen and is pushed up before the next prompt arrives (prompts never stack on each other).
         <section key={turn[0].id} class="turn">
-          {turn.map((it) => {
-            const cls = `item ${hits.includes(it.id) ? "hit" : ""} ${it.id === current || it.id === jump ? "current" : ""}`;
+          {blocks(turn).map((it) => {
+            const ids = it.kind === "thinking" ? it.parts.map((p) => p.id) : [it.id];
+            const cls = `item ${ids.some((i) => hits.includes(i)) ? "hit" : ""} ${ids.some((i) => i === current || i === jump) ? "current" : ""}`;
+            if (it.kind === "thinking")
+              return (
+                <div key={it.id} id={`it-${it.id}`} class={`${cls} ${blockClass(it)}`}>
+                  {/* the merged steps keep their own ids, so find and jump still land here */}
+                  {ids.slice(1).map((i) => <span key={i} id={`it-${i}`} />)}
+                  <Thinking parts={it.parts} />
+                </div>
+              );
             if (it.kind !== "user")
               return (
-                <div key={it.id} id={`it-${it.id}`} class={cls}>
+                <div key={it.id} id={`it-${it.id}`} class={`${cls} ${blockClass(it)}`}>
                   <StableItem it={it} sessionID={s.id} rev={itemEnvRev} />
                   {it.id === lastRunning && (
                     <button class="ghost bg-btn" onClick={() => send({ type: "background" })} title="Move the running tools to the background and let the agent continue (Ctrl+B)">
@@ -1415,6 +1444,47 @@ function UserPrompt({ text, files, onJump }: { text: string; files?: AttachmentV
   );
 }
 
+type Reasoning = Extract<Item, { kind: "reasoning" }>;
+type Block = Item | { kind: "thinking"; id: string; parts: Reasoning[] };
+
+/** Back-to-back thinking (several steps in a row, often with nothing shown) becomes one row. */
+function blocks(turn: Item[]): Block[] {
+  const out: Block[] = [];
+  for (const it of turn) {
+    const last = out[out.length - 1];
+    if (it.kind !== "reasoning") out.push(it);
+    else if (last?.kind === "thinking") last.parts.push(it);
+    else out.push({ kind: "thinking", id: it.id, parts: [it] });
+  }
+  return out;
+}
+
+/** The timeline class of a transcript block: its dot, and whether it's a dimmed, packed "meta" row. */
+function blockClass(b: Block): string {
+  if (b.kind === "thinking") return `meta k-think ${b.parts.some((p) => p.streaming) ? "streaming" : ""}`;
+  if (b.kind === "text") return "k-text";
+  if (b.kind === "tool" && !SUBAGENT_TOOLS.has(b.name)) return "meta k-tool";
+  return "k-card";
+}
+
+/** Thinking: one dim line ("Thinking…" while it streams, then "Thought"); opens to the text when there is any. */
+function Thinking({ parts }: { parts: Reasoning[] }) {
+  const streaming = parts.some((p) => p.streaming);
+  const texts = parts.map((p) => p.text.trim()).filter(Boolean);
+  const label = <span class="label">{streaming ? "Thinking…" : "Thought"}</span>;
+  if (!texts.length) return <div class="reasoning">{label}</div>;
+  return (
+    <details class="reasoning" open={streaming}>
+      <summary>{label}</summary>
+      <div class="think-body">
+        {texts.map((t, i) => (
+          <div key={i} class="think-text">{t}</div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 /**
  * Unchanged items keep their identity between state updates (see stateDelta.ts), so only the items
  * that changed re-render while a session streams. `rev` changes when what items read besides their
@@ -1443,12 +1513,7 @@ function ItemView({ it, sessionID }: { it: Item; sessionID: string }) {
     case "text":
       return <div class="msg assistant"><Markdown text={it.text} /></div>;
     case "reasoning":
-      return (
-        <details class="reasoning" open={it.streaming}>
-          <summary>Thinking{it.streaming ? "…" : ""}</summary>
-          <div class="pre">{it.text}</div>
-        </details>
-      );
+      return <Thinking parts={[it]} />;
     case "compaction":
       return <CompactionCard it={it} />;
     case "tool":
@@ -1655,27 +1720,40 @@ function fmtAnswer(f: FormField, v: FormValue): string {
   return label(String(v));
 }
 
-function toolSummary(name: string, input: any): { title: string; path?: string } {
+/** A tool call as one line: a short verb ("Bash", "Read") and what it acts on; `title` is both, for search. */
+function toolSummary(name: string, input: any): { verb: string; detail: string; title: string; path?: string } {
   const p = input?.path ?? input?.filePath ?? input?.file;
+  const out = (verb: string, detail = "", path?: string) => ({ verb, detail, title: `${verb} ${detail}`.trim(), path });
+  const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
   switch (name) {
     case "read":
     case "write":
     case "edit":
-    case "multiedit":
     case "patch":
-      return { title: `${name} ${p ?? ""}`, path: p };
+      return out(cap(name), p ? shortPath(p) : "", p);
+    case "multiedit":
+      return out("Edit", p ? shortPath(p) : "", p);
     case "bash":
     case "shell":
-      return { title: `$ ${input?.command ?? ""}` };
+      return out(cap(name), input?.command ?? "");
     case "grep":
     case "glob":
-      return { title: `${name} ${input?.pattern ?? ""}${input?.path ? ` in ${input.path}` : ""}` };
+      return out(cap(name), `${input?.pattern ?? ""}${input?.path ? ` in ${shortPath(input.path)}` : ""}`);
     case "task":
     case "subagent":
-      return { title: `${name}: ${input?.description ?? input?.agent ?? ""}` };
+      return out(cap(name), input?.description ?? input?.agent ?? "");
     default:
-      return { title: `${name} ${input ? JSON.stringify(input).slice(0, 80) : ""}` };
+      return out(name, input ? JSON.stringify(input).slice(0, 200) : "");
   }
+}
+
+/** A path for display: relative to the open workspace folder it's in, else ~-abbreviated. */
+function shortPath(p: string) {
+  for (const r of pathCtx.roots) {
+    const root = r.replace(/\/+$/, "");
+    if (root && p.startsWith(root + "/")) return p.slice(root.length + 1);
+  }
+  return tildify(p);
 }
 
 const SUBAGENT_TOOLS = new Set(["subagent", "task", "ide_spawn_worktree_agent", "spawn_worktree_agent"]);
@@ -2005,13 +2083,16 @@ function SubagentResultCard({ it }: { it: Extract<Item, { kind: "subagentResult"
 }
 
 function ToolCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
-  const { title, path } = toolSummary(it.name, it.input);
+  const { verb, detail, path } = toolSummary(it.name, it.input);
   const edits = ["edit", "write", "multiedit", "patch"].includes(it.name);
+  const shell = it.name === "bash" || it.name === "shell";
+  const hint = [it.input?.description, shell ? it.input?.command : path].filter(Boolean).join("\n");
   return (
     <details class={`tool ${it.status} ${bgJob(it)?.status === "running" ? "bg-running" : ""}`}>
-      <summary>
+      <summary title={hint || undefined}>
         <span class="status" />
-        <span class="title">{title}</span>
+        <span class="verb">{verb}</span>
+        <span class="title">{detail}</span>
         <BackgroundBadge it={it} />
         {path && (
           <span class="actions">
@@ -2023,7 +2104,13 @@ function ToolCard({ it }: { it: Extract<Item, { kind: "tool" }> }) {
         )}
       </summary>
       {it.input !== undefined ? (
-        <div class="pre small">{typeof it.input === "string" ? it.input : JSON.stringify(it.input, null, 2)}</div>
+        <div class="pre small">
+          {typeof it.input === "string"
+            ? it.input
+            : shell && typeof it.input?.command === "string"
+              ? `$ ${it.input.command}`
+              : JSON.stringify(it.input, null, 2)}
+        </div>
       ) : (
         it.inputText && <div class="pre small">{it.inputText}</div>
       )}
@@ -2710,7 +2797,6 @@ function Composer({
               </button>
             )}
           </div>
-        </div>
         <div class="composer-foot">
           <AgentsButton tree={st.agentTree} onClick={onAgents} />
           <JobsButton jobs={st.jobs} tree={st.agentTree} readOnly={readOnly} onOpenAgent={onOpenAgent} />
@@ -2722,6 +2808,7 @@ function Composer({
           ) : (
             st.active && <ContextLine view={st.active} limit={contextLimit(st, model)} />
           )}
+        </div>
         </div>
       </div>
     </div>
