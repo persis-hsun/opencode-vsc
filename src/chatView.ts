@@ -413,6 +413,8 @@ export class ChatPanel {
     if (!sid || (this.ownership.state !== "owner" && this.ownership.state !== "none")) return;
     this.lastReconcile = Date.now();
     await this.host.store.reconcileBusy(ids ?? [sid, ...descendantIDs(this.host.store, sid)]).catch(() => undefined);
+    // Jobs listed as running: check them against the server, whose list drops ones that are gone.
+    if (this.host.store.runningJobs(sid).length) await this.host.store.loadJobs(sid);
   }
 
   // ---- ownership --------------------------------------------------------------
@@ -674,10 +676,22 @@ export class ChatPanel {
       }
       case "background":
         return this.moveToBackground();
-      case "cancelJob":
+      case "cancelJob": {
         await this.assertOwner();
-        if (c) await c.request("POST", `/api/experimental/job/${encodeURIComponent(m.id)}/cancel`);
+        if (!c || !this.sessionID) return;
+        const sid = this.sessionID;
+        // The server answers 204 even for a job it doesn't have (e.g. one that died with an earlier
+        // server), so ask it again: a job it no longer lists is dropped from the list.
+        await c.request("POST", `/api/experimental/job/${encodeURIComponent(m.id)}/cancel`);
+        for (const wait of [300, 1500, 4000]) {
+          await new Promise((r) => setTimeout(r, wait));
+          await h.store.loadJobs(sid);
+          if (h.store.job(m.id)?.status !== "running") return;
+        }
+        const j = h.store.job(m.id);
+        this.notice(`opencode still reports the background ${j?.kind ?? "job"} "${j?.title ?? m.id}" as running after cancelling it. "OpenCode: Restart Server" (restarting the service) stops it, along with every other run in progress.`, "error");
         return;
+      }
       case "resolveUris":
         return this.postAttachments(await resolveUris(m.uris.map(parseUri).filter((u): u is vscode.Uri => !!u)));
       case "takeOver":

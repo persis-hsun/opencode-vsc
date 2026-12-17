@@ -10,7 +10,8 @@ a { color: var(--vscode-textLink-foreground); cursor: pointer; }
 select, textarea, input { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; font: inherit; }
 select { padding: 2px 4px; max-width: 160px; }
 button { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: none; border-radius: 3px; padding: 3px 9px; cursor: pointer; font: inherit; }
-button:hover { background: var(--vscode-button-hoverBackground); }
+button:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
+button:disabled { opacity: 0.5; cursor: default; }
 button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
 button.icon { padding: 1px 7px; }
 button.stop { background: var(--vscode-errorForeground); }
@@ -76,7 +77,7 @@ body { background: var(--vscode-editor-background); }
 .tb-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .pill { font-size: 0.75em; font-weight: normal; padding: 1px 6px; margin-right: 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 button.ghost { background: transparent; color: var(--vscode-foreground); opacity: 0.8; padding: 3px 8px; }
-button.ghost:hover, button.ghost.on { background: var(--vscode-toolbar-hoverBackground); opacity: 1; }
+button.ghost:hover:not(:disabled), button.ghost.on { background: var(--vscode-toolbar-hoverBackground); opacity: 1; }
 
 .slist { display: flex; flex-direction: column; }
 .srow { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
@@ -530,6 +531,9 @@ button.effort-stop:disabled { opacity: 0.3; cursor: not-allowed; }
 .modal-back { font-size: 18px; line-height: 1; padding: 0 8px 2px !important; border: 1px solid var(--vscode-panel-border) !important; border-radius: 4px; }
 .cfg-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; max-width: 40%; }
 .cfg-error { margin: 8px 14px 0; }
+.cfg-problem { color: var(--vscode-errorForeground); }
+.cfg-warn { color: var(--vscode-editorWarning-foreground, var(--vscode-errorForeground)); margin-left: 4px; }
+.cfg-leave { display: flex; align-items: center; gap: 8px; margin: 8px 14px 0; background: var(--vscode-inputValidation-warningBackground, var(--vscode-textBlockQuote-background)); border: 1px solid var(--vscode-inputValidation-warningBorder, transparent); }
 .cfg-body { display: flex; gap: 18px; align-items: flex-start; padding: 14px 16px 18px; min-height: 360px; }
 .cfg-list { flex: 0 0 220px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
 .cfg-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px; cursor: pointer; }

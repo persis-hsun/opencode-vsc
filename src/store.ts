@@ -33,6 +33,9 @@ export class SessionStore {
   readonly lastEventAt = new Map<string, number>();
   /** Background jobs by id, from the job list and experimental.job.updated events. */
   private jobs = new Map<string, JobView>();
+  /** When each job was last reported (event or list, as a sequence number), so a list asked for before that doesn't drop it. */
+  private jobSeen = new Map<string, number>();
+  private jobSeq = 0;
   /** Image data of sent attachments, by AttachmentView.thumbID (served to the webview on request). */
   readonly thumbs = new Map<string, string>();
   private emitter = new vscode.EventEmitter<string>();
@@ -51,6 +54,9 @@ export class SessionStore {
   reset() {
     this.sessions.clear();
     this.outOfScope.clear();
+    // Jobs belong to the server we were connected to; a restarted one never reports their end.
+    this.jobs.clear();
+    this.jobSeen.clear();
   }
 
   summaries(): SessionSummary[] {
@@ -76,6 +82,7 @@ export class SessionStore {
   }
 
   private upsertJob(j: any) {
+    this.jobSeen.set(j.id, ++this.jobSeq);
     this.jobs.set(j.id, {
       id: j.id,
       kind: j.kind,
@@ -88,17 +95,62 @@ export class SessionStore {
     });
   }
 
-  /** Active and unconsumed jobs of a session and its descendants (finished ones arrive as events). */
+  /**
+   * Active and unconsumed jobs of a session and its descendants (finished ones arrive as events).
+   * The server's list is the truth for that tree: a job we still show as running that it no longer
+   * has (its end event was missed, or it died with an earlier server) is dropped, so it can't stay
+   * "running" for days with nothing behind it.
+   */
   async loadJobs(sessionID: string) {
     const c = this.client();
     if (!c) return;
+    const asked = this.jobSeq;
+    let list: any[];
     try {
-      const r = await c.request<{ data: any[] }>("GET", "/api/experimental/job", { query: { sessionID, descendants: "true" } });
-      for (const j of r.data ?? []) this.upsertJob(j);
-      this.emitter.fire(sessionID);
+      list = (await c.request<{ data: any[] }>("GET", "/api/experimental/job", { query: { sessionID, descendants: "true" } })).data ?? [];
     } catch {
-      // Experimental endpoint; older/newer servers may not have it.
+      return; // Experimental endpoint; older/newer servers may not have it.
     }
+    const listed = new Set<string>();
+    for (const j of list) {
+      if (!j?.id) continue;
+      listed.add(j.id);
+      // An end event that arrived while the list was on its way is newer than the list.
+      const had = this.jobs.get(j.id);
+      if (had && had.status !== "running" && j.status === "running") continue;
+      this.upsertJob(j);
+    }
+    const tree = new Set([sessionID, ...this.descendants(sessionID)]);
+    for (const [id, j] of this.jobs) {
+      if (j.status !== "running" || listed.has(id) || !tree.has(j.sessionID)) continue;
+      if ((this.jobSeen.get(id) ?? 0) > asked) continue; // reported after the list was asked for
+      this.jobs.delete(id);
+      this.jobSeen.delete(id);
+    }
+    this.emitter.fire(sessionID);
+  }
+
+  /** Running jobs (by id) of a session and its descendants. */
+  runningJobs(sessionID: string): string[] {
+    const tree = new Set([sessionID, ...this.descendants(sessionID)]);
+    return [...this.jobs.values()].filter((j) => j.status === "running" && tree.has(j.sessionID)).map((j) => j.id);
+  }
+
+  job(id: string): JobView | undefined {
+    return this.jobs.get(id);
+  }
+
+  private descendants(id: string): string[] {
+    const out: string[] = [];
+    const walk = (p: string) => {
+      for (const s of this.sessions.values())
+        if (s.info.parentID === p && !out.includes(s.info.id)) {
+          out.push(s.info.id);
+          walk(s.info.id);
+        }
+    };
+    walk(id);
+    return out;
   }
 
   /** Sessions that own at least one running job. */
@@ -112,7 +164,11 @@ export class SessionStore {
   jobsFor(sessionIDs: string[]): JobView[] {
     const ids = new Set(sessionIDs);
     const now = Date.now();
-    for (const [k, j] of this.jobs) if (j.completed && now - j.completed > FINISHED_JOB_TTL) this.jobs.delete(k);
+    for (const [k, j] of this.jobs)
+      if (j.completed && now - j.completed > FINISHED_JOB_TTL) {
+        this.jobs.delete(k);
+        this.jobSeen.delete(k);
+      }
     return [...this.jobs.values()].filter((j) => ids.has(j.sessionID)).sort((a, b) => b.started - a.started);
   }
 
@@ -150,6 +206,8 @@ export class SessionStore {
     for (const m of msgs) this.applyHistory(s, m);
     for (const l of local) this.push(s, l);
     await this.loadPending(s);
+    // Job ends sent while we weren't listening are lost too.
+    await this.loadJobs(id);
     s.loaded = true;
     this.emitter.fire(id);
   }

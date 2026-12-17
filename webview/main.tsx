@@ -55,14 +55,18 @@ function App() {
   // Tell the host which subagent transcript to stream into this tab.
   const viewID = page.kind === "agent" ? page.id : undefined;
   useEffect(() => send({ type: "viewSession", id: viewID }), [viewID]);
-  useEffect(() => home(), [st?.active?.id]);
+  // A different session: start from its chat, except that a subagent configuration with unsaved
+  // edits stays open (it isn't tied to the session).
+  useEffect(() => setPages((ps) => (leaveGuard && ps[ps.length - 1].kind === "agentConfig" ? [{ kind: "chat" }, ps[ps.length - 1]] : [{ kind: "chat" }])), [st?.active?.id]);
   useEffect(() => {
     if (pages.length < 2) return;
     const on = (e: KeyboardEvent | MouseEvent) => {
-      const typing = (e.target as HTMLElement)?.closest?.("input, textarea");
+      // Esc in a field (including closing a dropdown) belongs to the field, not to navigation.
+      const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       if (e instanceof KeyboardEvent ? (e.key === "Escape" && !typing) || (e.altKey && e.key === "ArrowLeft") : e.button === 3) {
         e.preventDefault();
-        back();
+        if (leaveGuard) leaveGuard();
+        else back();
       }
     };
     window.addEventListener("keydown", on);
@@ -723,6 +727,11 @@ const editable = (a: AgentDraft): AgentConfigEdit => ({
  * shows it at once (even while the extension is busy with many streaming subagents) and refreshes it.
  */
 let agentConfigCache: { path?: string; agents: AgentConfigView[] } | undefined;
+/**
+ * Set while the subagent configuration has unsaved edits: going back (Esc, mouse back button,
+ * clicking outside, ‹) asks before throwing them away instead of leaving.
+ */
+let leaveGuard: (() => void) | undefined;
 window.addEventListener("message", (e: MessageEvent<HostToWebview>) => {
   const d = e.data;
   if (d?.type === "agentConfig" && d.agents) agentConfigCache = { path: d.path, agents: d.agents };
@@ -776,11 +785,26 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
   const update = (patch: Partial<AgentDraft>) => editDrafts((ds) => ds.map((a) => (a.id === sel ? { ...a, ...patch } : a)));
   const newIdTaken = (id: string) => drafts.filter((a) => a.id === id).length > 1;
   // Only changed entries are checked (an untouched entry is written back as it is).
-  const invalid = drafts.find(
-    (a) => !a.removed && isDirty(a) && (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(a.id) || newIdTaken(a.id) || (!a.builtIn && !a.description?.trim())),
-  );
+  const problemOf = (a: AgentDraft): { field: "name" | "description"; text: string } | undefined => {
+    if (a.removed || !isDirty(a)) return;
+    if (!a.id) return { field: "name", text: "Give it a name." };
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(a.id)) return { field: "name", text: "Names can only use letters, digits, - and _ (no spaces or dots), starting with a letter or digit." };
+    if (newIdTaken(a.id)) return { field: "name", text: `There's already a subagent named "${a.id}".` };
+    if (!a.builtIn && !a.description?.trim()) return { field: "description", text: "A description is required: the main agent reads it to decide when to start this subagent." };
+  };
+  const invalid = drafts.find((a) => problemOf(a));
+  // Set when Save was clicked with a problem: says what blocks saving until it's fixed.
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    if (!invalid) setBlocked(false);
+  }, [!!invalid]);
   const save = () => {
-    if (!dirty || invalid) return;
+    if (!dirty || saving) return;
+    if (invalid) {
+      setSel(invalid.id);
+      setBlocked(true);
+      return;
+    }
     setSaving(true);
     setError(undefined);
     send({
@@ -797,12 +821,19 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
     setSel(a.id);
   };
   const modelOpt = cur?.model ? st.models.find((m) => `${m.providerID}/${m.id}` === cur.model) : undefined;
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const leave = () => (dirty && !saving ? setConfirmLeave(true) : onBack());
+  useEffect(() => {
+    leaveGuard = dirty && !saving ? () => setConfirmLeave(true) : undefined;
+    if (!dirty) setConfirmLeave(false);
+  }, [dirty, saving]);
+  useEffect(() => () => void (leaveGuard = undefined), []);
 
   return (
-    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onBack()}>
+    <div class="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && leave()}>
       <div class="modal agents-modal agent-config" role="dialog" aria-label="Configure subagents">
         <div class="modal-head">
-          <button class="ghost modal-back" onClick={onBack} title="Back to Subagents without saving (Esc)">
+          <button class="ghost modal-back" onClick={leave} title="Back to Subagents (Esc)">
             ‹
           </button>
           <span class="modal-title">Configure subagents</span>
@@ -813,11 +844,28 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
           )}
           <span class="spacer" />
           {dirty && <span class="muted small">unsaved changes</span>}
-          <button onClick={save} disabled={!dirty || !!invalid || saving} title={invalid ? `Fix "${invalid.id}" first` : "Save to the config file, reload opencode and go back"}>
+          <button onClick={save} disabled={!dirty || saving} title={!dirty ? "Nothing to save yet" : invalid ? `"${invalid.id}" needs fixing first` : "Save to the config file, reload opencode and go back"}>
             {saving ? "Saving…" : "Save"}
           </button>
         </div>
+        {confirmLeave && (
+          <div class="banner cfg-leave">
+            <span>Discard your unsaved changes?</span>
+            <span class="spacer" />
+            <button class="secondary" onClick={() => setConfirmLeave(false)}>
+              Keep editing
+            </button>
+            <button class="secondary danger" onClick={() => (setConfirmLeave(false), onBack())}>
+              Discard
+            </button>
+          </div>
+        )}
         {error && <div class="banner error cfg-error">{error}</div>}
+        {blocked && invalid && (
+          <div class="banner error cfg-error">
+            Not saved: <b>{invalid.id || "(unnamed)"}</b>: {problemOf(invalid)!.text}
+          </div>
+        )}
         <div class="modal-body cfg-body">
           {!orig && !error ? (
             <div class="center muted">Loading the agent configuration…</div>
@@ -829,6 +877,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                     <span class="cfg-swatch" style={{ background: a.color || "transparent" }} />
                     <span class="cfg-item-name">{a.id}</span>
                     {isDirty(a) && <span class="cfg-dot" title={a.removed ? (a.builtIn ? "will be reset" : "will be deleted") : "changed"}>●</span>}
+                    {problemOf(a) && <span class="cfg-warn" title={problemOf(a)!.text}>⚠</span>}
                     <span class="spacer" />
                     {a.source === "markdown" && <span class="tag" title={a.file}>md</span>}
                     {a.readOnly && <span class="tag" title="The file isn't writable">read-only</span>}
@@ -882,6 +931,7 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                             {cur.id} {cur.builtIn && <span class="muted small">(opencode built-in)</span>}
                           </div>
                         )}
+                        {problemOf(cur)?.field === "name" && <small class="cfg-problem">{problemOf(cur)!.text}</small>}
                       </label>
                       <label class="cfg-field">
                         <span>Description</span>
@@ -891,7 +941,11 @@ function AgentConfigModal({ st, onBack }: { st: State; onBack: () => void }) {
                           placeholder={cur.builtIn ? cur.effectiveDescription ?? "" : "When should the main agent use this subagent? (required)"}
                           onInput={(e) => update({ description: (e.target as HTMLTextAreaElement).value })}
                         />
-                        <small class="muted">The main agent reads this to decide when to start the subagent.</small>
+                        {problemOf(cur)?.field === "description" ? (
+                          <small class="cfg-problem">{problemOf(cur)!.text}</small>
+                        ) : (
+                          <small class="muted">The main agent reads this to decide when to start the subagent.</small>
+                        )}
                       </label>
                       <div class="cfg-row">
                         <label class="cfg-field">
@@ -1813,7 +1867,7 @@ function jobEntries(own: JobView[], children: AgentNode[], depth: number, ctx: J
     const child = j.childSessionID ? children.find((c) => c.id === j.childSessionID) : undefined;
     if (!child) return <JobRow key={j.id} j={j} ctx={ctx} />;
     linked.add(child.id);
-    return <JobGroup key={j.id} n={child} depth={depth} ctx={ctx} />;
+    return <JobGroup key={j.id} n={child} depth={depth} ctx={ctx} launch={j} />;
   });
   for (const c of children) if (!linked.has(c.id)) out.push(<JobGroup key={c.id} n={c} depth={depth} ctx={ctx} />);
   return out;
@@ -1821,11 +1875,12 @@ function jobEntries(own: JobView[], children: AgentNode[], depth: number, ctx: J
 
 /**
  * A subagent: its jobs, then its own subagents, nested under an expandable header that shows the
- * subagent's own state. `launched`: shown even without jobs (it replaces the job that launched it).
+ * subagent's own state. `launch`: the job that started it in the background; the group is shown even
+ * without jobs of its own (it replaces that job) and can cancel it.
  */
-function JobGroup({ n, depth, ctx, launched }: { n: AgentNode; depth: number; ctx: JobListCtx; launched?: boolean }) {
+function JobGroup({ n, depth, ctx, launch }: { n: AgentNode; depth: number; ctx: JobListCtx; launch?: JobView }) {
   const all = ctx.subtreeJobs(n);
-  if (!all.length && !launched) return null;
+  if (!all.length && !launch) return null;
   const run = all.filter((j) => j.status === "running").length;
   const state = stateOf(n, "done");
   const summary = !all.length
@@ -1856,6 +1911,18 @@ function JobGroup({ n, depth, ctx, launched }: { n: AgentNode; depth: number; ct
         >
           Open ›
         </a>
+        {launch?.status === "running" && !ctx.readOnly && (
+          <button
+            class="secondary job-cancel"
+            title="Cancel this background subagent"
+            onClick={(e) => {
+              e.stopPropagation();
+              send({ type: "cancelJob", id: launch.id });
+            }}
+          >
+            Cancel
+          </button>
+        )}
       </div>
       {isOpen && <div class="job-group-body">{jobEntries(own, n.children, depth + 1, ctx)}</div>}
     </div>

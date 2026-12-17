@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.4
+
+- Fixed: **Save in Configure subagents could silently do nothing.** When a changed subagent wasn't valid yet (a new one without a description, or a name with a space or dot), Save was disabled, but it looked exactly like an enabled button and the reason was only in a tooltip. Save now always responds: it jumps to the subagent that needs fixing and says what's wrong, and the problem is shown under the field and marked in the list. Disabled buttons now look disabled throughout the panel.
+- Fixed: unsaved subagent edits were thrown away by Esc (including Esc on the model, effort or mode dropdown, which now only closes the dropdown), by clicking outside the dialog, or by the mouse's back button. With unsaved changes, these now ask whether to discard them.
+- Fixed: **background jobs that could never be stopped.** A job stayed listed as running forever if the server never reported its end, for example after restarting the service or a dropped connection, and Cancel did nothing because opencode had already forgotten it. The jobs list is now checked against opencode (when reconnecting, every few seconds while jobs are running, and after Cancel), so jobs that are gone disappear. If opencode still reports a job as running after you cancel it, you're told so.
+- Background subagents in the jobs list now have a **Cancel** button.
+
 ## 0.11.3
 
 - Fixed: session history showed sessions from other projects. On the shared service, any session that was active while a window was open (for example one running in the TUI from your home folder) got added to that window's history. Now a window only takes in sessions from its own folders, plus subagents of those, as intended in 0.11.0.
